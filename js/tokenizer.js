@@ -365,16 +365,99 @@ export function splitSentences(text, breakOnNewline = true) {
 /* Analysis                                                                  */
 /* ------------------------------------------------------------------------ */
 
+/* ------------------------------------------------------------------------ */
+/* Phrases (multi-word expressions)                                          */
+/* ------------------------------------------------------------------------ */
+
+// kuromoji splits idioms such as 過ぎたるは猶及ばざるが如し into words. Phrases
+// from the imported dictionaries and the user's own list are merged back into
+// one unit so they are underlined, counted, looked up and mined as one word.
+let phraseSet = new Set();
+let maxPhraseLength = 0;
+const MAX_PHRASE_TOKENS = 12;
+
+/** Replace the phrase list (dictionary expressions + custom phrases). */
+export function setPhrases(phrases) {
+  phraseSet = new Set();
+  maxPhraseLength = 0;
+  for (const p of phrases) {
+    const t = String(p || '').trim();
+    if (t.length < 2) continue;
+    phraseSet.add(t);
+    if (t.length > maxPhraseLength) maxPhraseLength = t.length;
+  }
+}
+
+export function hasPhrase(text) {
+  return phraseSet.has(text);
+}
+
+/**
+ * Longest phrase starting at item i: either the joined surfaces, or the joined
+ * surfaces with the last word in dictionary form (so 如し / 如き both match).
+ * @returns {{end:number, phrase:string}|null}
+ */
+function matchPhrase(items, i) {
+  if (!phraseSet.size) return null;
+  let match = null;
+  let acc = '';
+  for (let j = i; j < items.length && j - i < MAX_PHRASE_TOKENS; j++) {
+    const withBase = acc + lemma(items[j].t);
+    acc += items[j].surface;
+    if (acc.length > maxPhraseLength + 4) break;
+    if (j === i) continue;
+    if (phraseSet.has(acc)) match = { end: j, phrase: acc };
+    else if (phraseSet.has(withBase)) match = { end: j, phrase: withBase };
+  }
+  return match;
+}
+
+function isKnownForms(forms, knownSet, exclude) {
+  if (exclude && forms.some((f) => exclude.has(f))) return false;
+  return forms.some((f) => knownSet.has(f));
+}
+
 function analyzeSpan(span, knownSet, exclude) {
   const raw = tokenize(span.text);
-  const tokens = [];
-  const unknownLemmas = new Set();
+  // Locate each token in the sentence.
+  const items = [];
   let cursor = 0;
   for (const t of raw) {
     const surface = t.surface_form;
     const idx = span.text.indexOf(surface, cursor);
     const local = idx >= 0 ? idx : cursor;
     cursor = local + surface.length;
+    items.push({ t, surface, local });
+  }
+
+  const tokens = [];
+  const unknownLemmas = new Set();
+  for (let i = 0; i < items.length;) {
+    const m = matchPhrase(items, i);
+    if (m) {
+      const run = items.slice(i, m.end + 1);
+      const surface = run.map((x) => x.surface).join('');
+      const unknown = !isKnownForms([m.phrase, surface, katakanaToHiragana(m.phrase)], knownSet, exclude);
+      if (unknown) unknownLemmas.add(m.phrase);
+      tokens.push({
+        surface,
+        base: m.phrase,
+        reading: run.map((x) => (x.t.reading && x.t.reading !== '*' ? katakanaToHiragana(x.t.reading) : x.surface)).join(''),
+        pos: '連語',
+        posDetail: '',
+        start: span.start + run[0].local,
+        end: span.start + run[run.length - 1].local + run[run.length - 1].surface.length,
+        isContent: true,
+        isUnknown: unknown,
+        isProper: false,
+        isPhrase: true,
+        clickable: true,
+        isTarget: false,
+      });
+      i = m.end + 1;
+      continue;
+    }
+    const { t, surface, local } = items[i];
     const content = isContentWord(t);
     const unknown = content && !isKnownToken(t, knownSet, exclude);
     const base = lemma(t);
@@ -390,9 +473,11 @@ function analyzeSpan(span, knownSet, exclude) {
       isContent: content,
       isUnknown: unknown,
       isProper: isProperNoun(t),
+      isPhrase: false,
       clickable: isClickable(t),
       isTarget: false,
     });
+    i += 1;
   }
   const is1T = unknownLemmas.size === 1;
   if (is1T) for (const tk of tokens) if (tk.isUnknown) tk.isTarget = true;
@@ -447,7 +532,9 @@ export function createTokenElement(tok, text, sentence, markSentence = false) {
     span.className = 'tok';
     if (tok.isUnknown) span.classList.add('tok-unknown');
     if (tok.isTarget) span.classList.add('tok-target');
+    if (tok.isPhrase) span.classList.add('tok-phrase');
     span.dataset.base = tok.base;
+    span.dataset.offset = String(tok.start - sentence.start);
     span.dataset.surface = tok.surface;
     if (tok.reading) span.dataset.reading = tok.reading;
     span.dataset.pos = tok.pos;
