@@ -4,49 +4,117 @@
 
 export const DIC_PATH = 'https://cdn.jsdelivr.net/npm/kuromoji@0.1.2/dict/';
 
-let tokenizer = null;
+export const KUROMOJI_URL = 'https://cdn.jsdelivr.net/npm/kuromoji@0.1.2/build/kuromoji.js';
+
+// Tokenization normally runs in a Web Worker (js/tokenizer-worker.js) so the
+// dictionary build never blocks the page. If workers are unavailable, kuromoji
+// is loaded on the main thread as a last resort.
+let worker = null;          // Worker instance when the worker backend is active
+let mainTokenizer = null;   // kuromoji tokenizer when the main-thread fallback is active
+let ready = false;
 let loadingPromise = null;
+let requestSeq = 0;
+const pending = new Map();  // request id -> {resolve, reject}
 
 const tokenCache = new Map();
-const TOKEN_CACHE_MAX = 4000;
+const TOKEN_CACHE_MAX = 20000;
 
 /* ------------------------------------------------------------------------ */
 /* Loading                                                                   */
 /* ------------------------------------------------------------------------ */
 
-function waitForKuromojiGlobal(timeoutMs = 20000) {
+function startWorker() {
+  return new Promise((resolve, reject) => {
+    let w;
+    try {
+      w = new Worker(new URL('./tokenizer-worker.js', import.meta.url));
+    } catch (err) {
+      reject(err);
+      return;
+    }
+    const fail = (message) => {
+      w.terminate();
+      reject(new Error(message));
+    };
+    w.onmessage = (e) => {
+      const msg = e.data || {};
+      if (msg.type === 'ready') {
+        w.onmessage = onWorkerMessage;
+        w.onerror = onWorkerCrash;
+        resolve(w);
+      } else if (msg.type === 'error') {
+        fail(msg.message);
+      }
+    };
+    w.onerror = (e) => {
+      e.preventDefault();
+      fail(e.message || 'Tokenizer worker failed to start.');
+    };
+    w.postMessage({ type: 'init', dicPath: DIC_PATH });
+  });
+}
+
+function onWorkerMessage(e) {
+  const msg = e.data || {};
+  if (msg.type !== 'result') return;
+  const p = pending.get(msg.id);
+  if (!p) return;
+  pending.delete(msg.id);
+  if (msg.error) p.reject(new Error(msg.error));
+  else p.resolve(msg.results);
+}
+
+function onWorkerCrash(e) {
+  e.preventDefault();
+  const err = new Error(e.message || 'Tokenizer worker crashed.');
+  for (const p of pending.values()) p.reject(err);
+  pending.clear();
+}
+
+function injectKuromojiScript(timeoutMs = 30000) {
   return new Promise((resolve, reject) => {
     if (window.kuromoji) { resolve(window.kuromoji); return; }
-    const started = Date.now();
-    const timer = setInterval(() => {
-      if (window.kuromoji) {
-        clearInterval(timer);
-        resolve(window.kuromoji);
-      } else if (Date.now() - started > timeoutMs) {
-        clearInterval(timer);
-        reject(new Error('kuromoji.js did not load from the CDN (check your connection or content blockers).'));
-      }
-    }, 50);
+    let script = document.querySelector('script[data-kuromoji]');
+    if (!script) {
+      script = document.createElement('script');
+      script.src = KUROMOJI_URL;
+      script.dataset.kuromoji = '1';
+      document.head.appendChild(script);
+    }
+    const timer = setTimeout(() => reject(new Error('kuromoji.js did not load from the CDN (check your connection or content blockers).')), timeoutMs);
+    script.addEventListener('load', () => { clearTimeout(timer); resolve(window.kuromoji); }, { once: true });
+    script.addEventListener('error', () => { clearTimeout(timer); script.remove(); reject(new Error('kuromoji.js failed to load from the CDN.')); }, { once: true });
+  });
+}
+
+async function startMainThread() {
+  const kuromoji = await injectKuromojiScript();
+  return new Promise((resolve, reject) => {
+    kuromoji.builder({ dicPath: DIC_PATH }).build((err, built) => {
+      if (err) reject(err instanceof Error ? err : new Error(String(err)));
+      else resolve(built);
+    });
   });
 }
 
 /**
- * Load the kuromoji tokenizer once. Subsequent calls return the same promise.
- * @returns {Promise<object>} kuromoji tokenizer instance
+ * Load the tokenizer once (worker first, main thread as fallback).
+ * Subsequent calls return the same promise.
+ * @returns {Promise<void>}
  */
 export function loadTokenizer() {
-  if (tokenizer) return Promise.resolve(tokenizer);
+  if (ready) return Promise.resolve();
   if (loadingPromise) return loadingPromise;
-  loadingPromise = waitForKuromojiGlobal().then((kuromoji) => new Promise((resolve, reject) => {
-    kuromoji.builder({ dicPath: DIC_PATH }).build((err, built) => {
-      if (err) {
-        reject(err instanceof Error ? err : new Error(String(err)));
-        return;
-      }
-      tokenizer = built;
-      resolve(built);
-    });
-  })).catch((err) => {
+  loadingPromise = (async () => {
+    try {
+      worker = await startWorker();
+    } catch (err) {
+      console.warn('Tokenizer worker unavailable, falling back to the main thread:', err.message);
+      worker = null;
+      mainTokenizer = await startMainThread();
+    }
+    ready = true;
+  })().catch((err) => {
     loadingPromise = null;
     throw err;
   });
@@ -54,26 +122,70 @@ export function loadTokenizer() {
 }
 
 export function isTokenizerReady() {
-  return tokenizer !== null;
+  return ready;
+}
+
+/** Which backend is active: 'worker', 'main-thread' or 'none'. */
+export function tokenizerBackend() {
+  if (!ready) return 'none';
+  return worker ? 'worker' : 'main-thread';
+}
+
+function cacheSet(text, tokens) {
+  tokenCache.set(text, tokens);
+  if (tokenCache.size > TOKEN_CACHE_MAX) tokenCache.delete(tokenCache.keys().next().value);
 }
 
 /**
- * Tokenize text with kuromoji (results are cached, LRU).
+ * Tokenize text synchronously. With the worker backend the text must have
+ * been tokenized beforehand via prepareTexts() (results are cached, LRU).
  * @param {string} text
- * @returns {Array<object>} raw kuromoji tokens
+ * @returns {Array<object>} kuromoji tokens
  */
 export function tokenize(text) {
-  if (!tokenizer) throw new Error('Tokenizer is not loaded yet.');
   const cached = tokenCache.get(text);
   if (cached) {
     tokenCache.delete(text);
     tokenCache.set(text, cached);
     return cached;
   }
-  const tokens = tokenizer.tokenize(text);
-  tokenCache.set(text, tokens);
-  if (tokenCache.size > TOKEN_CACHE_MAX) tokenCache.delete(tokenCache.keys().next().value);
-  return tokens;
+  if (mainTokenizer) {
+    const tokens = mainTokenizer.tokenize(text);
+    cacheSet(text, tokens);
+    return tokens;
+  }
+  if (!ready) throw new Error('Tokenizer is not loaded yet.');
+  throw new Error('Text was not prepared with prepareTexts() before tokenizing.');
+}
+
+/**
+ * Tokenize the sentences of the given texts in the background so the sync
+ * analysis/render functions can run on them without blocking.
+ * @param {string[]} texts
+ * @param {{breakOnNewline?:boolean, whole?:boolean}} [opts] whole: treat each text as one sentence
+ */
+export async function prepareTexts(texts, opts = {}) {
+  await loadTokenizer();
+  if (!worker) return; // main-thread fallback tokenizes lazily
+  const { breakOnNewline = true, whole = false } = opts;
+  const needed = new Set();
+  for (const t of texts) {
+    if (!t) continue;
+    if (whole) {
+      const s = String(t).trim();
+      if (s && !tokenCache.has(s)) needed.add(s);
+    } else {
+      for (const s of splitSentences(String(t), breakOnNewline)) if (!tokenCache.has(s.text)) needed.add(s.text);
+    }
+  }
+  if (!needed.size) return;
+  const list = [...needed];
+  const id = ++requestSeq;
+  const results = await new Promise((resolve, reject) => {
+    pending.set(id, { resolve, reject });
+    worker.postMessage({ type: 'tokenize', id, texts: list });
+  });
+  list.forEach((text, i) => cacheSet(text, results[i]));
 }
 
 /* ------------------------------------------------------------------------ */
@@ -339,4 +451,26 @@ export function renderPlain(text) {
   const frag = document.createDocumentFragment();
   frag.appendChild(document.createTextNode(text));
   return frag;
+}
+
+/* ------------------------------------------------------------------------ */
+/* Async (non-blocking) variants                                             */
+/* ------------------------------------------------------------------------ */
+
+/** analyzeText after tokenizing in the background. */
+export async function analyzeTextAsync(text, knownSet, opts = {}) {
+  await prepareTexts([text], { breakOnNewline: opts.breakOnNewline ?? true });
+  return analyzeText(text, knownSet, opts);
+}
+
+/** analyzeSentence after tokenizing in the background. */
+export async function analyzeSentenceAsync(sentence, knownSet, opts = {}) {
+  await prepareTexts([sentence], { whole: true });
+  return analyzeSentence(sentence, knownSet, opts);
+}
+
+/** renderAnnotated after tokenizing in the background. */
+export async function renderAnnotatedAsync(text, knownSet, opts = {}) {
+  await prepareTexts([text], { breakOnNewline: opts.breakOnNewline ?? true });
+  return renderAnnotated(text, knownSet, opts);
 }

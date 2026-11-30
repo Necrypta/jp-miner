@@ -7,8 +7,7 @@
   <meta name="theme-color" content="#14161b">
   <title>JP Miner</title>
   <link rel="stylesheet" href="css/styles.css">
-  <!-- Third-party libraries (UMD builds expose window.kuromoji and window.pdfjsLib) -->
-  <script src="https://cdn.jsdelivr.net/npm/kuromoji@0.1.2/build/kuromoji.js" defer></script>
+  <!-- PDF.js (UMD build exposes window.pdfjsLib). kuromoji.js is loaded inside js/tokenizer-worker.js. -->
   <script src="https://cdn.jsdelivr.net/npm/pdfjs-dist@3.11.174/build/pdf.min.js" defer></script>
   <script type="module" src="js/main.js"></script>
 </head>
