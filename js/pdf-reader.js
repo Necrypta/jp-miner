@@ -1,0 +1,469 @@
+// js/pdf-reader.js
+// PDF Ebook mode: PDF.js rendering with a tokenized, clickable text layer,
+// 1T highlighting and full-sentence extraction across text items.
+
+import { loadTokenizer, isTokenizerReady, analyzeText, createTokenElement, renderAnnotated } from './tokenizer.js';
+import { attachLookup, hidePopup } from './dictionary.js';
+
+const PDFJS_VERSION = '3.11.174';
+const PDFJS_BASE = `https://cdn.jsdelivr.net/npm/pdfjs-dist@${PDFJS_VERSION}`;
+const ENDERS_RE = /[。！？!?」』）)】]$/;
+
+let app = null;
+const ui = {};
+const state = {
+  doc: null,
+  pages: [],          // {num, el, width, height, rendered, rendering, textContent, pageText, ranges}
+  baseScale: 1,
+  zoom: 1,
+  observer: null,
+  loadToken: 0,
+  current: 1,
+  lastWidth: 0,
+};
+
+function getPdfjs() {
+  const lib = window.pdfjsLib;
+  if (!lib) throw new Error('PDF.js did not load from the CDN.');
+  if (!lib.GlobalWorkerOptions.workerSrc) lib.GlobalWorkerOptions.workerSrc = `${PDFJS_BASE}/build/pdf.worker.min.js`;
+  return lib;
+}
+
+/* ------------------------------------------------------------------------ */
+/* Text extraction                                                           */
+/* ------------------------------------------------------------------------ */
+
+/**
+ * Concatenate PDF text items into one page string and record each item's
+ * character range. Japanese lines are joined without spaces; a newline is kept
+ * only after sentence-ending punctuation (paragraph-ish breaks).
+ */
+export function buildPageText(items) {
+  let text = '';
+  const ranges = [];
+  for (const item of items) {
+    const str = typeof item.str === 'string' ? item.str : '';
+    const start = text.length;
+    text += str;
+    ranges.push(str ? { start, end: text.length } : null);
+    if (item.hasEOL) {
+      const last = text.slice(-1);
+      if (ENDERS_RE.test(last)) text += '\n';
+      else if (/[A-Za-z0-9,.;:]$/.test(last)) text += ' ';
+    }
+  }
+  return { text, ranges };
+}
+
+/** Split analyzed sentences into ordered pieces (token / gap) over page offsets. */
+function buildPieces(sentences) {
+  const pieces = [];
+  for (const s of sentences) {
+    let cursor = s.start;
+    for (const tok of s.tokens) {
+      if (tok.start > cursor) pieces.push({ start: cursor, end: tok.start, tok: null, sent: s });
+      pieces.push({ start: tok.start, end: tok.end, tok, sent: s });
+      cursor = tok.end;
+    }
+    if (s.end > cursor) pieces.push({ start: cursor, end: s.end, tok: null, sent: s });
+  }
+  return pieces;
+}
+
+/* ------------------------------------------------------------------------ */
+/* Rendering                                                                 */
+/* ------------------------------------------------------------------------ */
+
+function fillItemSpan(span, str, range, pieces, pieceIdxRef, pageText) {
+  if (!pieces || !range) { span.textContent = str; return; }
+  let pos = range.start;
+  let i = pieceIdxRef.i;
+  while (i < pieces.length && pieces[i].end <= range.start) i++;
+  pieceIdxRef.i = i;
+  while (pos < range.end) {
+    const p = pieces[i];
+    if (!p || p.start >= range.end) {
+      span.appendChild(document.createTextNode(pageText.slice(pos, range.end)));
+      break;
+    }
+    if (p.start > pos) {
+      span.appendChild(document.createTextNode(pageText.slice(pos, Math.min(p.start, range.end))));
+      pos = Math.min(p.start, range.end);
+      continue;
+    }
+    const sliceEnd = Math.min(p.end, range.end);
+    const slice = pageText.slice(pos, sliceEnd);
+    if (p.tok) {
+      span.appendChild(createTokenElement(p.tok, slice, p.sent, true));
+    } else if (p.sent.is1T) {
+      const g = document.createElement('span');
+      g.className = 'sent-1t';
+      g.textContent = slice;
+      span.appendChild(g);
+    } else {
+      span.appendChild(document.createTextNode(slice));
+    }
+    pos = sliceEnd;
+    if (p.end <= range.end) i++;
+  }
+}
+
+function buildTextLayer(page, viewport, layer) {
+  const pdfjs = getPdfjs();
+  const { textContent, pageText, ranges } = page;
+  let pieces = null;
+  if (isTokenizerReady()) {
+    try {
+      pieces = buildPieces(analyzeText(pageText, app.knownWords, { breakOnNewline: true }));
+    } catch (err) {
+      console.warn('Tokenizing page failed', err);
+    }
+  }
+  const ref = { i: 0 };
+  const spans = [];
+  textContent.items.forEach((item, idx) => {
+    const range = ranges[idx];
+    if (!range || !item.str) return;
+    const style = textContent.styles[item.fontName] || {};
+    const tx = pdfjs.Util.transform(viewport.transform, item.transform);
+    let angle = Math.atan2(tx[1], tx[0]);
+    if (style.vertical) angle += Math.PI / 2;
+    const fontHeight = Math.hypot(tx[2], tx[3]);
+    const ascent = style.ascent ? style.ascent : (style.descent ? 1 + style.descent : 0.8);
+    let left;
+    let top;
+    if (angle === 0) {
+      left = tx[4];
+      top = tx[5] - fontHeight * ascent;
+    } else {
+      left = tx[4] + fontHeight * ascent * Math.sin(angle);
+      top = tx[5] - fontHeight * ascent * Math.cos(angle);
+    }
+    const span = document.createElement('span');
+    span.className = 'pdf-item';
+    span.style.left = `${left}px`;
+    span.style.top = `${top}px`;
+    span.style.fontSize = `${fontHeight}px`;
+    span.style.fontFamily = style.fontFamily || 'sans-serif';
+    fillItemSpan(span, item.str, range, pieces, ref, pageText);
+    layer.appendChild(span);
+    const targetLength = (style.vertical ? item.height : item.width) * viewport.scale;
+    spans.push({ span, angle, targetLength });
+  });
+  // Measure once, then write transforms (avoids layout thrashing).
+  const widths = spans.map(({ span }) => span.getBoundingClientRect().width);
+  spans.forEach(({ span, angle, targetLength }, i) => {
+    const w = widths[i];
+    const sx = w > 0 && targetLength > 0 ? targetLength / w : 1;
+    const parts = [];
+    if (angle !== 0) parts.push(`rotate(${angle}rad)`);
+    if (Math.abs(sx - 1) > 0.01) parts.push(`scaleX(${sx})`);
+    if (parts.length) span.style.transform = parts.join(' ');
+  });
+}
+
+function addTextLayer(page) {
+  const layer = document.createElement('div');
+  layer.className = 'textLayer';
+  layer.lang = 'ja';
+  page.el.appendChild(layer);
+  buildTextLayer(page, page.viewport, layer);
+}
+
+/** Rebuild only the annotation layers of rendered pages (canvases are kept). */
+function reannotateRendered() {
+  for (const page of state.pages) {
+    if (!page.rendered) continue;
+    if (page.el.classList.contains('textview-mode')) {
+      const old = page.el.querySelector('.pdf-textview');
+      if (old) old.remove();
+      buildTextView(page, page.el);
+    } else if (page.viewport) {
+      const old = page.el.querySelector('.textLayer');
+      if (old) old.remove();
+      addTextLayer(page);
+    }
+  }
+}
+
+function buildTextView(page, container) {
+  const div = document.createElement('div');
+  div.className = 'pdf-textview reader';
+  div.lang = 'ja';
+  div.appendChild(isTokenizerReady() ? renderAnnotated(page.pageText, app.knownWords) : document.createTextNode(page.pageText));
+  container.appendChild(div);
+}
+
+async function ensureTextContent(page) {
+  if (page.textContent) return;
+  const pdfPage = await state.doc.getPage(page.num);
+  page.textContent = await pdfPage.getTextContent();
+  const { text, ranges } = buildPageText(page.textContent.items);
+  page.pageText = text;
+  page.ranges = ranges;
+}
+
+async function renderPage(page) {
+  if (page.rendered || page.rendering) return;
+  page.rendering = true;
+  const token = state.loadToken;
+  const el = page.el;
+  try {
+    // Wait (briefly) for the tokenizer so the first render is annotated.
+    if (!isTokenizerReady()) await Promise.race([loadTokenizer().catch(() => null), new Promise((r) => setTimeout(r, 8000))]);
+    const pdfPage = await state.doc.getPage(page.num);
+    await ensureTextContent(page);
+    if (token !== state.loadToken) return;
+    el.textContent = '';
+    el.appendChild(Object.assign(document.createElement('span'), { className: 'page-label', textContent: String(page.num) }));
+
+    if (app.settings.pdfTextView) {
+      el.classList.add('textview-mode');
+      buildTextView(page, el);
+    } else {
+      el.classList.remove('textview-mode');
+      const scale = state.baseScale * state.zoom;
+      const viewport = pdfPage.getViewport({ scale });
+      const dpr = Math.min(window.devicePixelRatio || 1, 3);
+      const canvas = document.createElement('canvas');
+      canvas.width = Math.floor(viewport.width * dpr);
+      canvas.height = Math.floor(viewport.height * dpr);
+      canvas.style.width = `${Math.floor(viewport.width)}px`;
+      canvas.style.height = `${Math.floor(viewport.height)}px`;
+      el.style.width = `${Math.floor(viewport.width)}px`;
+      el.style.height = `${Math.floor(viewport.height)}px`;
+      el.appendChild(canvas);
+      const ctx = canvas.getContext('2d', { alpha: false });
+      await pdfPage.render({
+        canvasContext: ctx,
+        viewport,
+        transform: dpr !== 1 ? [dpr, 0, 0, dpr, 0, 0] : null,
+      }).promise;
+      if (token !== state.loadToken) return;
+      page.viewport = viewport;
+      addTextLayer(page);
+    }
+    page.rendered = true;
+  } catch (err) {
+    if (token === state.loadToken) {
+      console.error(err);
+      el.textContent = `Page ${page.num} failed to render: ${err.message}`;
+    }
+  } finally {
+    page.rendering = false;
+  }
+}
+
+function sizePlaceholder(page) {
+  const el = page.el;
+  el.textContent = '';
+  if (app.settings.pdfTextView) {
+    el.classList.add('textview-mode');
+    el.style.width = '';
+    el.style.height = '';
+    el.style.minHeight = '120px';
+  } else {
+    el.classList.remove('textview-mode');
+    el.style.minHeight = '';
+    const scale = state.baseScale * state.zoom;
+    el.style.width = `${Math.floor(page.width * scale)}px`;
+    el.style.height = `${Math.floor(page.height * scale)}px`;
+  }
+  el.appendChild(Object.assign(document.createElement('div'), { className: 'page-loading', textContent: `Page ${page.num}…` }));
+}
+
+function computeBaseScale() {
+  const first = state.pages[0];
+  if (!first) return 1;
+  const avail = Math.max(240, ui.container.clientWidth - 8);
+  return Math.min(avail / first.width, 2.5);
+}
+
+/** Re-render all pages (zoom change, mode change, known-word change). */
+function relayout() {
+  if (!state.doc) return;
+  state.loadToken += 1;
+  state.baseScale = computeBaseScale();
+  state.lastWidth = ui.container.clientWidth;
+  for (const page of state.pages) {
+    page.rendered = false;
+    page.rendering = false;
+    sizePlaceholder(page);
+  }
+  observePages();
+  updateZoomIndicator();
+}
+
+function observePages() {
+  if (state.observer) state.observer.disconnect();
+  state.observer = new IntersectionObserver((entries) => {
+    for (const entry of entries) {
+      if (!entry.isIntersecting) continue;
+      const page = state.pages[Number(entry.target.dataset.index)];
+      if (page && !page.rendered) renderPage(page);
+    }
+  }, { root: null, rootMargin: '800px 0px' });
+  for (const page of state.pages) state.observer.observe(page.el);
+}
+
+function updateZoomIndicator() {
+  ui.zoomInd.textContent = `${Math.round(state.zoom * 100)}%`;
+}
+
+function updatePageIndicator() {
+  if (!state.doc) { ui.pageInd.textContent = '– / –'; return; }
+  const offset = (ui.toolbar?.getBoundingClientRect().bottom || 0) + 10;
+  let current = 1;
+  for (const page of state.pages) {
+    const r = page.el.getBoundingClientRect();
+    if (r.top <= offset + 40) current = page.num;
+    else break;
+  }
+  state.current = current;
+  ui.pageInd.textContent = `${current} / ${state.doc.numPages}`;
+}
+
+function goToPage(num) {
+  const page = state.pages[Math.max(0, Math.min(state.pages.length - 1, num - 1))];
+  if (!page) return;
+  const offset = (ui.toolbar?.getBoundingClientRect().bottom || 0) + 8;
+  const y = window.scrollY + page.el.getBoundingClientRect().top - offset;
+  window.scrollTo({ top: y, behavior: 'smooth' });
+}
+
+/* ------------------------------------------------------------------------ */
+/* Loading                                                                   */
+/* ------------------------------------------------------------------------ */
+
+export async function openPdf(file) {
+  const pdfjs = getPdfjs();
+  hidePopup();
+  if (state.observer) state.observer.disconnect();
+  if (state.doc) { try { await state.doc.destroy(); } catch { /* ignore */ } }
+  state.doc = null;
+  state.pages = [];
+  state.loadToken += 1;
+  ui.container.textContent = '';
+  ui.container.appendChild(Object.assign(document.createElement('div'), { className: 'empty-state', textContent: `Loading ${file.name}…` }));
+  ui.name.textContent = file.name;
+
+  const data = new Uint8Array(await file.arrayBuffer());
+  const doc = await pdfjs.getDocument({
+    data,
+    cMapUrl: `${PDFJS_BASE}/cmaps/`,
+    cMapPacked: true,
+    standardFontDataUrl: `${PDFJS_BASE}/standard_fonts/`,
+  }).promise;
+  state.doc = doc;
+  ui.container.textContent = '';
+  for (let i = 1; i <= doc.numPages; i++) {
+    const p = await doc.getPage(i);
+    const vp = p.getViewport({ scale: 1 });
+    const el = document.createElement('div');
+    el.className = 'pdf-page';
+    el.dataset.index = String(i - 1);
+    ui.container.appendChild(el);
+    state.pages.push({ num: i, el, width: vp.width, height: vp.height, rendered: false, rendering: false, textContent: null, pageText: '', ranges: [] });
+  }
+  relayout();
+  updatePageIndicator();
+  window.scrollTo({ top: 0 });
+  app.toast(`Opened ${file.name} (${doc.numPages} pages).`);
+}
+
+/* ------------------------------------------------------------------------ */
+/* Init                                                                      */
+/* ------------------------------------------------------------------------ */
+
+export function initPdfReader(appCtx) {
+  app = appCtx;
+  const $ = (id) => document.getElementById(id);
+  Object.assign(ui, {
+    file: $('pdf-file'),
+    name: $('pdf-name'),
+    container: $('pdf-container'),
+    prev: $('pdf-prev'),
+    next: $('pdf-next'),
+    pageInd: $('pdf-page-ind'),
+    zoomIn: $('pdf-zoom-in'),
+    zoomOut: $('pdf-zoom-out'),
+    zoomInd: $('pdf-zoom-ind'),
+    textView: $('pdf-textview'),
+    toolbar: document.querySelector('#view-pdf .toolbar'),
+  });
+  state.zoom = Number(app.settings.pdfZoom) || 1;
+  ui.textView.checked = !!app.settings.pdfTextView;
+  updateZoomIndicator();
+  attachLookup(ui.container);
+
+  ui.file.addEventListener('change', async () => {
+    const file = ui.file.files[0];
+    if (!file) return;
+    try {
+      await openPdf(file);
+    } catch (err) {
+      console.error(err);
+      ui.container.textContent = '';
+      ui.container.appendChild(Object.assign(document.createElement('div'), { className: 'empty-state', textContent: `Could not open PDF: ${err.message}` }));
+      app.toast(`Could not open PDF: ${err.message}`, 'error');
+    } finally {
+      ui.file.value = '';
+    }
+  });
+
+  const setZoom = (z) => {
+    state.zoom = Math.max(0.5, Math.min(3, Math.round(z * 10) / 10));
+    app.settings.pdfZoom = state.zoom;
+    app.saveSettings();
+    const keep = state.current;
+    relayout();
+    requestAnimationFrame(() => goToPage(keep));
+  };
+  ui.zoomIn.addEventListener('click', () => setZoom(state.zoom + 0.1));
+  ui.zoomOut.addEventListener('click', () => setZoom(state.zoom - 0.1));
+  ui.prev.addEventListener('click', () => goToPage(state.current - 1));
+  ui.next.addEventListener('click', () => goToPage(state.current + 1));
+  ui.textView.addEventListener('change', () => {
+    app.settings.pdfTextView = ui.textView.checked;
+    app.saveSettings();
+    const keep = state.current;
+    relayout();
+    requestAnimationFrame(() => goToPage(keep));
+  });
+
+  window.addEventListener('scroll', () => {
+    if (app.settings.mode === 'pdf') updatePageIndicator();
+  }, { passive: true });
+
+  let resizeTimer = null;
+  window.addEventListener('resize', () => {
+    clearTimeout(resizeTimer);
+    resizeTimer = setTimeout(() => {
+      if (state.doc && app.settings.mode === 'pdf' && Math.abs(ui.container.clientWidth - state.lastWidth) > 40) relayout();
+    }, 250);
+  });
+
+  // Re-annotate when known words change or the tokenizer becomes ready.
+  let reannotateTimer = null;
+  const reannotate = () => {
+    if (!state.doc) return;
+    clearTimeout(reannotateTimer);
+    reannotateTimer = setTimeout(() => {
+      if (app.settings.mode === 'pdf') reannotateRendered();
+      else state.needsReannotate = true;
+    }, 300);
+  };
+  app.on('known-changed', reannotate);
+  app.on('tokenizer-ready', reannotate);
+  app.on('mode-changed', (mode) => {
+    if (mode !== 'pdf' || !state.doc) return;
+    if (Math.abs(ui.container.clientWidth - state.lastWidth) > 40) {
+      state.needsReannotate = false;
+      relayout();
+    } else if (state.needsReannotate) {
+      state.needsReannotate = false;
+      reannotateRendered();
+    }
+    updatePageIndicator();
+  });
+}
