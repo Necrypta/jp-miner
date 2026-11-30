@@ -4,6 +4,7 @@
 
 import { katakanaToHiragana, hiraganaToKatakana } from './tokenizer.js';
 import { addMinedNote, queueCsv, capReached } from './anki.js';
+import { listZipEntries, readZipEntryText } from './zip.js';
 
 const DB_NAME = 'jpminer-dict';
 const DB_VERSION = 1;
@@ -117,8 +118,22 @@ export async function clearDictionary() {
 /* Parsing                                                                   */
 /* ------------------------------------------------------------------------ */
 
-const SKIP_SC_CONTENT = new Set(['example-sentence', 'attribution', 'backlink', 'forms', 'xref', 'xref-content', 'antonym', 'references', 'extra-info']);
+const SKIP_SC_CONTENT = new Set([
+  'example-sentence', 'example-sentence-a', 'example-sentence-b', 'attribution', 'backlink', 'forms',
+  'xref', 'xref-content', 'xref-glossary', 'antonym', 'antonym-content', 'references', 'extra-info',
+  'misc-info', 'field-info', 'dialect-info', 'sense-note', 'lang-source', 'lang-source-wasei',
+]);
 const BLOCK_TAGS = new Set(['div', 'li', 'ol', 'ul', 'p', 'tr', 'table', 'details', 'summary', 'th', 'td']);
+
+function dataContent(node) {
+  return node && typeof node === 'object' && node.data ? node.data.content : undefined;
+}
+
+/** Text of a part-of-speech span: prefer its visible short label ("noun") over the long title. */
+function posLabel(node) {
+  const text = structuredToText(node.content, null).trim();
+  return text || (node.title || '').trim();
+}
 
 /** Flatten Yomitan structured-content into text lines; POS spans are collected separately. */
 function structuredToText(node, posOut) {
@@ -129,36 +144,86 @@ function structuredToText(node, posOut) {
   const tag = node.tag;
   if (tag === 'rt' || tag === 'rp' || tag === 'img') return '';
   if (tag === 'br') return '\n';
-  const dataContent = node.data && node.data.content;
-  if (dataContent && SKIP_SC_CONTENT.has(dataContent)) return '';
-  if (dataContent === 'part-of-speech-info') {
-    const label = node.title || structuredToText(node.content, null);
+  const dc = dataContent(node);
+  if (dc && SKIP_SC_CONTENT.has(dc)) return '';
+  if (dc === 'part-of-speech-info') {
+    const label = posLabel(node);
     if (posOut && label) posOut.push(label);
     return '';
   }
-  if (dataContent === 'misc-info' || dataContent === 'field-info' || dataContent === 'dialect-info') return '';
   const inner = structuredToText(node.content, posOut);
   return BLOCK_TAGS.has(tag) ? `\n${inner}\n` : inner;
 }
 
-function flattenGlossary(glossary, posOut) {
-  const out = [];
-  for (const g of glossary || []) {
-    if (typeof g === 'string') out.push(g);
-    else if (g && typeof g === 'object' && !Array.isArray(g)) {
-      if (g.type === 'text' && g.text) out.push(g.text);
-      else if (g.type === 'structured-content') {
-        const lines = structuredToText(g.content, posOut).split('\n').map((s) => s.trim()).filter(Boolean);
-        out.push(...lines);
-      }
+function toLines(text) {
+  return text.split('\n').map((l) => l.replace(/\s+/g, ' ').trim()).filter(Boolean);
+}
+
+/**
+ * Split structured content into senses. Dictionaries such as Jitendex mark
+ * each sense with data.content = "sense" and its glosses with "glossary";
+ * part-of-speech spans apply to their sense or to the enclosing sense group.
+ * Returns [] when the content has no sense markers.
+ */
+function structuredToSenses(content) {
+  const senses = [];
+  const walk = (node, groupPos, sense) => {
+    if (node == null || typeof node === 'string') return;
+    if (Array.isArray(node)) { for (const n of node) walk(n, groupPos, sense); return; }
+    if (typeof node !== 'object') return;
+    const dc = dataContent(node);
+    if (dc && SKIP_SC_CONTENT.has(dc)) return;
+    if (dc === 'part-of-speech-info') {
+      const label = posLabel(node);
+      if (label) (sense ? sense.pos : groupPos).push(label);
+      return;
     }
-    // Arrays are deinflection references ([uninflected, rules]); images are skipped.
+    if (dc === 'sense-group') { walk(node.content, [...groupPos], sense); return; }
+    if (dc === 'sense' && !sense) {
+      const s = { pos: [], glosses: [], groupPos, node };
+      senses.push(s);
+      walk(node.content, groupPos, s);
+      return;
+    }
+    if (dc === 'glossary' && sense) {
+      sense.glosses.push(...toLines(structuredToText(node.content, null)));
+      return;
+    }
+    walk(node.content, groupPos, sense);
+  };
+  walk(content, [], null);
+  return senses
+    .map((s) => ({
+      pos: [...new Set([...s.groupPos, ...s.pos])],
+      glosses: s.glosses.length ? s.glosses : toLines(structuredToText(s.node.content, null)),
+    }))
+    .filter((s) => s.glosses.length);
+}
+
+/** Convert a Yomitan glossary array into senses. */
+function glossaryToSenses(glossary) {
+  const senses = [];
+  const plain = { pos: [], glosses: [] };
+  for (const g of glossary || []) {
+    if (typeof g === 'string') { plain.glosses.push(g); continue; }
+    if (!g || typeof g !== 'object' || Array.isArray(g)) continue; // deinflection refs
+    if (g.type === 'text' && g.text) { plain.glosses.push(g.text); continue; }
+    if (g.type !== 'structured-content') continue; // images
+    const structured = structuredToSenses(g.content);
+    if (structured.length) {
+      senses.push(...structured);
+    } else {
+      const pos = [];
+      const lines = toLines(structuredToText(g.content, pos));
+      if (lines.length) senses.push({ pos: [...new Set(pos)], glosses: lines });
+    }
   }
-  return out;
+  if (plain.glosses.length) senses.unshift(plain);
+  return senses;
 }
 
 function splitTags(s) {
-  return String(s || '').split(/\s+/).filter((t) => t && !/^[★⭐P\d]+$/.test(t));
+  return String(s || '').split(/\s+/).filter((t) => t && !/^[★⭐P\d]+$/.test(t) && !t.startsWith('⭐'));
 }
 
 function parseYomitanTermBank(rows, source) {
@@ -166,11 +231,11 @@ function parseYomitanTermBank(rows, source) {
   for (const e of rows) {
     if (!Array.isArray(e) || typeof e[0] !== 'string') continue;
     const [term, reading, defTags, rules, score, glossary] = e;
-    const posFromContent = [];
-    const glosses = flattenGlossary(glossary, posFromContent);
-    if (!glosses.length) continue;
-    const pos = [...new Set([...splitTags(defTags), ...posFromContent, ...splitTags(rules)])];
-    out.push({ term, reading: reading || term, senses: [{ pos, glosses }], score: Number(score) || 0, source });
+    const senses = glossaryToSenses(glossary);
+    if (!senses.length) continue;
+    const entryPos = [...new Set([...splitTags(defTags), ...splitTags(rules)])];
+    for (const sense of senses) if (!sense.pos.length) sense.pos = entryPos;
+    out.push({ term, reading: reading || term, senses, score: Number(score) || 0, source });
   }
   return out;
 }
@@ -258,40 +323,98 @@ export function parseDictionaryJson(data, source) {
   return { kind: 'unknown', records: [] };
 }
 
-/** Load one or more JSON dictionary files into IndexedDB. */
+async function storeRecords(records, label, done, total) {
+  for (let i = 0; i < records.length; i += WRITE_BATCH) {
+    await putBatch(records.slice(i, i + WRITE_BATCH));
+    setDictStatus(`Importing ${label}: ${Math.min(i + WRITE_BATCH, records.length).toLocaleString()} / ${records.length.toLocaleString()} entries…`);
+  }
+  setDictProgress(total ? done / total : 1);
+}
+
+function parseJsonText(text, name, source) {
+  let data;
+  try {
+    data = JSON.parse(text);
+  } catch {
+    throw new Error(`${name} is not valid JSON`);
+  }
+  return parseDictionaryJson(data, source);
+}
+
+const naturalCompare = new Intl.Collator(undefined, { numeric: true }).compare;
+
+/** Import a Yomitan dictionary .zip (index.json + term_bank_*.json). */
+async function importZip(file, loaded) {
+  const entries = await listZipEntries(file);
+  const base = (n) => n.split('/').pop();
+  const indexEntry = entries.find((e) => base(e.name) === 'index.json');
+  let title = file.name.replace(/\.zip$/i, '');
+  let revision = '';
+  if (indexEntry) {
+    try {
+      const index = JSON.parse(await readZipEntryText(file, indexEntry));
+      title = index.title || title;
+      revision = index.revision || '';
+    } catch { /* keep the file name */ }
+  }
+  const banks = entries.filter((e) => /^term_bank_\d+\.json$/i.test(base(e.name))).sort((x, y) => naturalCompare(x.name, y.name));
+  const jsonFiles = banks.length ? banks : entries.filter((e) => /\.json$/i.test(e.name) && e !== indexEntry && !/^(tag|term_meta|kanji|kanji_meta)_bank_/i.test(base(e.name)));
+  if (!jsonFiles.length) throw new Error(`${file.name} contains no term banks (is it a Yomitan term dictionary?)`);
+  // Titles such as "Jitendex.org [2026-11-01]" already carry the version; add the revision only if missing.
+  const label = revision && !title.includes(String(revision).slice(0, 4)) ? `${title} (${revision})` : title;
+  if (loaded.some((d) => d.name === label)) {
+    throw new Error(`"${label}" is already imported. Clear the local dictionary first to re-import it.`);
+  }
+  let count = 0;
+  for (let i = 0; i < jsonFiles.length; i++) {
+    const entry = jsonFiles[i];
+    setDictStatus(`Unzipping ${base(entry.name)} (${i + 1}/${jsonFiles.length})…`);
+    const parsed = parseJsonText(await readZipEntryText(file, entry), entry.name, title);
+    await storeRecords(parsed.records, `${title} ${i + 1}/${jsonFiles.length}`, i + 1, jsonFiles.length);
+    count += parsed.records.length;
+    await new Promise((r) => setTimeout(r, 0)); // let the page breathe between banks
+  }
+  loaded.push({ name: label, kind: 'yomitan-zip', count });
+  return count;
+}
+
+/** Load dictionary files (.zip or .json) into IndexedDB. */
 export async function loadDictionaryFiles(files) {
-  const list = [...files];
+  const list = [...files].sort((x, y) => naturalCompare(x.name, y.name));
   let added = 0;
   const skipped = [];
   const loaded = (await getMeta('files')) || [];
-  for (let fi = 0; fi < list.length; fi++) {
-    const file = list[fi];
-    setDictStatus(`Reading ${file.name} (${fi + 1}/${list.length})…`);
-    let data;
-    try {
-      data = JSON.parse(await file.text());
-    } catch (err) {
-      skipped.push(`${file.name} (invalid JSON)`);
-      continue;
+  setDictBusy(true);
+  try {
+    for (let fi = 0; fi < list.length; fi++) {
+      const file = list[fi];
+      setDictProgress(fi / list.length);
+      try {
+        if (/\.zip$/i.test(file.name) || /zip/.test(file.type)) {
+          added += await importZip(file, loaded);
+        } else {
+          setDictStatus(`Reading ${file.name} (${fi + 1}/${list.length})…`);
+          const parsed = parseJsonText(await file.text(), file.name, file.name.replace(/\.json$/i, ''));
+          if (!parsed.records.length) {
+            if (!['yomitan-index', 'yomitan-meta', 'yomitan-tags'].includes(parsed.kind)) skipped.push(`${file.name} (${parsed.kind})`);
+            continue;
+          }
+          await storeRecords(parsed.records, file.name, fi + 1, list.length);
+          added += parsed.records.length;
+          loaded.push({ name: parsed.title || file.name, kind: parsed.kind, count: parsed.records.length });
+        }
+      } catch (err) {
+        skipped.push(err.message);
+      }
+      await setMeta('files', loaded);
     }
-    const parsed = parseDictionaryJson(data, file.name.replace(/\.json$/i, ''));
-    data = null;
-    if (!parsed.records.length) {
-      if (parsed.kind !== 'yomitan-index' && parsed.kind !== 'yomitan-meta' && parsed.kind !== 'yomitan-tags') skipped.push(`${file.name} (${parsed.kind})`);
-      continue;
-    }
-    for (let i = 0; i < parsed.records.length; i += WRITE_BATCH) {
-      await putBatch(parsed.records.slice(i, i + WRITE_BATCH));
-      setDictStatus(`Importing ${file.name}: ${Math.min(i + WRITE_BATCH, parsed.records.length)} / ${parsed.records.length}…`);
-    }
-    added += parsed.records.length;
-    loaded.push({ name: file.name, kind: parsed.kind, count: parsed.records.length });
+  } finally {
+    setDictBusy(false);
+    lookupCache.clear();
+    await refreshDictStatus();
   }
-  await setMeta('files', loaded);
-  lookupCache.clear();
-  await refreshDictStatus();
-  const msg = `Imported ${added.toLocaleString()} entries${skipped.length ? ` · skipped: ${skipped.join(', ')}` : ''}.`;
-  app.toast(msg, skipped.length && !added ? 'error' : 'success');
+  if (skipped.length) app.toast(`Imported ${added.toLocaleString()} entries. Skipped: ${skipped.join('; ')}`, added ? '' : 'error');
+  else app.toast(`Imported ${added.toLocaleString()} dictionary entries.`, 'success');
   return added;
 }
 
@@ -299,8 +422,9 @@ async function refreshDictStatus() {
   try {
     localCount = await countTerms();
     const files = (await getMeta('files')) || [];
+    renderDictList(files);
     if (localCount) {
-      setDictStatus(`Local dictionary: ${localCount.toLocaleString()} entries from ${files.length} file(s). Offline lookups enabled.`);
+      setDictStatus(`${localCount.toLocaleString()} entries stored · offline lookups enabled.`);
     } else {
       setDictStatus(app.settings.onlineFallback
         ? 'No local dictionary loaded — using online Jisho lookups.'
@@ -311,8 +435,37 @@ async function refreshDictStatus() {
   }
 }
 
+function renderDictList(files) {
+  if (!ui.dictList) return;
+  ui.dictList.textContent = '';
+  for (const f of files) {
+    const li = document.createElement('li');
+    const name = document.createElement('span');
+    name.className = 'dict-name';
+    name.textContent = f.name;
+    const count = document.createElement('span');
+    count.className = 'dict-count';
+    count.textContent = `${Number(f.count || 0).toLocaleString()} entries`;
+    li.append(name, count);
+    ui.dictList.appendChild(li);
+  }
+}
+
 function setDictStatus(msg) {
   if (ui.dictStatus) ui.dictStatus.textContent = msg;
+}
+
+function setDictProgress(fraction) {
+  if (!ui.dictProgress) return;
+  ui.dictProgress.firstElementChild.style.width = `${Math.round(Math.max(0, Math.min(1, fraction)) * 100)}%`;
+}
+
+function setDictBusy(busy) {
+  if (ui.dictProgress) ui.dictProgress.hidden = !busy;
+  if (ui.drop) ui.drop.classList.toggle('busy', busy);
+  if (ui.files) ui.files.disabled = busy;
+  if (ui.clear) ui.clear.disabled = busy;
+  setDictProgress(0);
 }
 
 /* ------------------------------------------------------------------------ */
@@ -751,7 +904,10 @@ export function initDictionary(appCtx) {
   Object.assign(ui, {
     popup: $('dict-popup'),
     files: $('dict-files'),
+    drop: $('dict-drop'),
     dictStatus: $('dict-status'),
+    dictProgress: $('dict-progress'),
+    dictList: $('dict-list'),
     clear: $('dict-clear'),
     online: $('set-online-fallback'),
     proxy: $('set-cors-proxy'),
@@ -760,18 +916,31 @@ export function initDictionary(appCtx) {
   ui.online.checked = !!s.onlineFallback;
   ui.proxy.value = s.corsProxy || '';
 
-  ui.files.addEventListener('change', async () => {
-    if (!ui.files.files.length) return;
-    ui.files.disabled = true;
+  const importFiles = async (files) => {
+    const list = [...files].filter((f) => /\.(zip|json)$/i.test(f.name));
+    if (!list.length) { app.toast('Choose .zip or .json dictionary files.', 'error'); return; }
     try {
-      await loadDictionaryFiles(ui.files.files);
+      await loadDictionaryFiles(list);
     } catch (err) {
       app.toast(`Dictionary import failed: ${err.message}`, 'error');
       await refreshDictStatus();
-    } finally {
-      ui.files.disabled = false;
-      ui.files.value = '';
     }
+  };
+  ui.files.addEventListener('change', async () => {
+    if (!ui.files.files.length) return;
+    const files = [...ui.files.files];
+    ui.files.value = '';
+    await importFiles(files);
+  });
+  ui.drop.addEventListener('dragover', (e) => {
+    e.preventDefault();
+    ui.drop.classList.add('dragover');
+  });
+  ui.drop.addEventListener('dragleave', () => ui.drop.classList.remove('dragover'));
+  ui.drop.addEventListener('drop', (e) => {
+    e.preventDefault();
+    ui.drop.classList.remove('dragover');
+    if (e.dataTransfer && e.dataTransfer.files.length) importFiles(e.dataTransfer.files);
   });
   ui.clear.addEventListener('click', async () => {
     if (!confirm('Delete the local dictionary from this browser?')) return;

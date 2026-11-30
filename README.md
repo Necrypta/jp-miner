@@ -118,12 +118,13 @@ The tablet keeps its own IndexedDB dictionary, so load the dictionary files on t
 Look up order: **local IndexedDB dictionary → online Jisho fallback**.
 
 ### Offline dictionary (recommended)
-Open **Settings → Dictionary → Load local dictionary**. It accepts:
-- **Yomitan term banks**: unzip a Yomitan dictionary (for example JMdict English or Jitendex) and select all of its `term_bank_*.json` files at once. `index.json`, `tag_bank_*` and `term_meta_bank_*` are skipped automatically.
+Open **Settings → Dictionary** and choose files, or drop them onto the box. It accepts:
+- **Yomitan dictionary `.zip` files**, imported directly with no unzipping. For example, [Jitendex](https://jitendex.org/pages/downloads.html) (download the *Yomitan* version) or JMdict for Yomitan. The app reads `index.json` for the title and imports every `term_bank_*.json`. Tag, frequency and kanji banks are skipped. Jitendex's numbered senses, part-of-speech labels and gloss lists are kept; example sentences and cross-references are left out.
+- **Unzipped Yomitan term banks**: select all the `term_bank_*.json` files at once.
 - **JMdict JSON** in the [jmdict-simplified](https://github.com/scriptin/jmdict-simplified) format (`jmdict-eng-*.json`, with a top-level `words` array). The full file is over 100 MB; the `common` build is gentler on tablets.
 - Simple JSON arrays of `{ term, reading, glossary }` objects.
 
-Entries are stored in IndexedDB in this browser. Lookups stay instant and work offline after one import per device.
+Entries are stored in IndexedDB in this browser. Lookups stay instant and work offline after one import per device. Large dictionaries take a minute or two to import; a progress bar shows how far along it is. Importing the same dictionary twice is refused; use **Clear local dictionary** first to re-import. Zip import needs a browser with `DecompressionStream`: Chrome/Edge 80+, Firefox 113+ or Safari 16.4+.
 
 ### Online fallback
 With no local match, the app queries `https://jisho.org/api/v1/search/words`. Jisho doesn't send CORS headers, so the app tries a direct request first and then goes through the **CORS proxy prefix** in settings. The default is `https://corsproxy.io/?url=`; `https://api.allorigins.win/raw?url=` also works. `{url}` placeholders are supported as well. The proxy sees the words you look up, so load a local dictionary if that matters to you. You can turn the fallback off in settings.
