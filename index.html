@@ -1,0 +1,246 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="color-scheme" content="dark light">
+  <meta name="theme-color" content="#14161b">
+  <title>JP Miner</title>
+  <link rel="stylesheet" href="css/styles.css">
+  <!-- Third-party libraries (UMD builds expose window.kuromoji and window.pdfjsLib) -->
+  <script src="https://cdn.jsdelivr.net/npm/kuromoji@0.1.2/build/kuromoji.js" defer></script>
+  <script src="https://cdn.jsdelivr.net/npm/pdfjs-dist@3.11.174/build/pdf.min.js" defer></script>
+  <script type="module" src="js/main.js"></script>
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand" aria-label="JP Miner">JP<span>Miner</span></div>
+    <nav class="mode-switch" role="tablist" aria-label="Mode">
+      <button type="button" role="tab" class="mode-btn" data-mode="vn" aria-selected="true">VN Reader</button>
+      <button type="button" role="tab" class="mode-btn" data-mode="pdf" aria-selected="false">PDF Ebook</button>
+      <button type="button" role="tab" class="mode-btn" data-mode="triage" aria-selected="false">Triage &amp; Backlog</button>
+    </nav>
+    <div class="topbar-right">
+      <span id="tok-status" class="status-pill" title="Japanese tokenizer status">Tokenizer loading…</span>
+      <span id="cap-badge" class="cap-badge" title="Cards added to the target deck today (added:1)">0 / 20 mined today</span>
+      <button type="button" id="settings-toggle" class="icon-btn" aria-controls="settings-drawer" aria-expanded="false" title="Settings">
+        <svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><path fill="currentColor" d="M19.4 13a7.5 7.5 0 0 0 0-2l2.1-1.6a.5.5 0 0 0 .1-.6l-2-3.5a.5.5 0 0 0-.6-.2l-2.5 1a7.3 7.3 0 0 0-1.7-1l-.4-2.6a.5.5 0 0 0-.5-.5h-4a.5.5 0 0 0-.5.4l-.4 2.7a7.3 7.3 0 0 0-1.7 1l-2.5-1a.5.5 0 0 0-.6.2l-2 3.5a.5.5 0 0 0 .1.6L4.6 11a7.5 7.5 0 0 0 0 2l-2.1 1.6a.5.5 0 0 0-.1.6l2 3.5c.1.2.4.3.6.2l2.5-1c.5.4 1.1.7 1.7 1l.4 2.6c0 .3.2.5.5.5h4c.3 0 .5-.2.5-.4l.4-2.7c.6-.3 1.2-.6 1.7-1l2.5 1c.2.1.5 0 .6-.2l2-3.5a.5.5 0 0 0-.1-.6L19.4 13ZM12 15.5a3.5 3.5 0 1 1 0-7 3.5 3.5 0 0 1 0 7Z"/></svg>
+        <span class="sr-only">Settings</span>
+      </button>
+    </div>
+  </header>
+
+  <main id="viewport">
+    <!-- ============ VN Reader ============ -->
+    <section id="view-vn" class="view" data-view="vn" aria-label="VN texthooker reader">
+      <div class="toolbar">
+        <label class="switch" title="Poll the clipboard every ~400 ms (Textractor 'Copy to Clipboard')">
+          <input type="checkbox" id="vn-clipboard-toggle">
+          <span>Clipboard polling</span>
+        </label>
+        <label class="switch" title="Connect to a Textractor WebSocket extension">
+          <input type="checkbox" id="vn-ws-toggle">
+          <span>WebSocket</span>
+        </label>
+        <label class="switch" title="Strip speaker brackets, line breaks and consecutive duplicates">
+          <input type="checkbox" id="vn-cleaner-toggle">
+          <span>Text cleaner</span>
+        </label>
+        <span id="vn-hook-status" class="muted small"></span>
+        <span class="spacer"></span>
+        <button type="button" id="vn-sample" class="btn">Load Sample Japanese Lines</button>
+        <button type="button" id="vn-clear" class="btn btn-ghost">Clear</button>
+      </div>
+      <div id="vn-log" class="reader vn-log" aria-live="polite"></div>
+      <form id="vn-form" class="vn-input-row" autocomplete="off">
+        <textarea id="vn-input" rows="2" placeholder="Paste or type Japanese text here (Ctrl+Enter to add)…" lang="ja"></textarea>
+        <button type="submit" class="btn btn-primary">Add</button>
+      </form>
+    </section>
+
+    <!-- ============ PDF Ebook ============ -->
+    <section id="view-pdf" class="view" data-view="pdf" aria-label="PDF ebook reader" hidden>
+      <div class="toolbar">
+        <label class="btn file-btn">
+          <input type="file" id="pdf-file" accept="application/pdf,.pdf">
+          <span>Open PDF…</span>
+        </label>
+        <span id="pdf-name" class="muted small"></span>
+        <span class="spacer"></span>
+        <button type="button" id="pdf-prev" class="btn btn-ghost" title="Previous page">‹</button>
+        <span id="pdf-page-ind" class="small">– / –</span>
+        <button type="button" id="pdf-next" class="btn btn-ghost" title="Next page">›</button>
+        <button type="button" id="pdf-zoom-out" class="btn btn-ghost" title="Zoom out">−</button>
+        <span id="pdf-zoom-ind" class="small">100%</span>
+        <button type="button" id="pdf-zoom-in" class="btn btn-ghost" title="Zoom in">+</button>
+        <label class="switch" title="Show the page as reflowed, annotated text instead of the rendered page">
+          <input type="checkbox" id="pdf-textview">
+          <span>Text view</span>
+        </label>
+      </div>
+      <div id="pdf-container" class="pdf-container">
+        <div class="empty-state">
+          <p>Open a local <code>.pdf</code> file. Pages render with a selectable, tokenized text layer.</p>
+          <p class="muted small">Tap a word to look it up. Sentences with exactly one unknown word are highlighted.</p>
+        </div>
+      </div>
+    </section>
+
+    <!-- ============ Triage & Backlog ============ -->
+    <section id="view-triage" class="view" data-view="triage" aria-label="Triage and backlog" hidden>
+      <div class="panel">
+        <div class="panel-head">
+          <h2>Post-Session Cleanup <span class="muted small">(added:1)</span></h2>
+          <button type="button" id="triage-today-refresh" class="btn">Fetch today's cards</button>
+        </div>
+        <p id="triage-today-status" class="muted small">Edit definitions/sentences of today's exports, or delete accidental ones.</p>
+        <div id="triage-today-list" class="card-list"></div>
+      </div>
+
+      <div class="panel">
+        <div class="panel-head">
+          <h2>Smart 1T Backlog Unsuspender</h2>
+          <div class="btn-row">
+            <button type="button" id="triage-backlog-scan" class="btn">Scan suspended cards</button>
+            <button type="button" id="triage-unsuspend-all" class="btn btn-primary" disabled>Unsuspend all shown</button>
+          </div>
+        </div>
+        <p id="triage-backlog-status" class="muted small">Finds suspended cards (is:suspended) in the target deck whose context sentence is now 1T.</p>
+        <div id="triage-backlog-list" class="card-list"></div>
+      </div>
+
+      <div class="panel">
+        <div class="panel-head">
+          <h2>CSV Queue <span id="csv-count" class="muted small">(0)</span></h2>
+          <div class="btn-row">
+            <button type="button" id="csv-download" class="btn btn-primary">Download UTF-8 CSV</button>
+            <button type="button" id="csv-clear" class="btn btn-ghost">Clear queue</button>
+          </div>
+        </div>
+        <p class="muted small">Offline queue for AnkiDroid / AnkiMobile import. Columns: Word, Reading, Definition, Sentence, Date.</p>
+        <div id="csv-queue-list" class="card-list"></div>
+      </div>
+    </section>
+  </main>
+
+  <!-- Floating dictionary popup -->
+  <div id="dict-popup" class="dict-popup" role="dialog" aria-modal="false" aria-label="Dictionary" hidden></div>
+
+  <!-- Settings drawer -->
+  <div id="drawer-backdrop" class="drawer-backdrop" hidden></div>
+  <aside id="settings-drawer" class="settings-drawer" aria-label="Settings" aria-hidden="true">
+    <div class="drawer-head">
+      <h2>Settings</h2>
+      <button type="button" id="settings-close" class="icon-btn" title="Close settings">✕</button>
+    </div>
+
+    <details class="settings-group" open>
+      <summary>Display</summary>
+      <label class="field">
+        <span>Font size <output id="out-font-size">24px</output></span>
+        <input type="range" id="set-font-size" min="14" max="48" step="1">
+      </label>
+      <label class="field">
+        <span>Line height <output id="out-line-height">1.8</output></span>
+        <input type="range" id="set-line-height" min="1.2" max="3" step="0.1">
+      </label>
+      <label class="check">
+        <input type="checkbox" id="set-shift-hover">
+        <span>Shift + hover lookup (desktop)</span>
+      </label>
+    </details>
+
+    <details class="settings-group" open>
+      <summary>AnkiConnect</summary>
+      <label class="field">
+        <span>AnkiConnect URL</span>
+        <input type="url" id="set-anki-url" placeholder="http://127.0.0.1:8765" inputmode="url" spellcheck="false">
+      </label>
+      <div class="btn-row">
+        <button type="button" id="anki-test" class="btn">Connect / Refresh</button>
+        <button type="button" id="anki-sync" class="btn">Sync known words</button>
+      </div>
+      <p id="anki-status" class="muted small">Not connected.</p>
+      <label class="field">
+        <span>Target Export Deck</span>
+        <select id="set-deck"></select>
+      </label>
+      <label class="field">
+        <span>Known Words Source</span>
+        <select id="set-known-source"></select>
+      </label>
+      <label class="check">
+        <input type="checkbox" id="set-known-exclude-suspended">
+        <span>Exclude suspended cards from known words</span>
+      </label>
+      <label class="field">
+        <span>Note Type</span>
+        <select id="set-model"></select>
+      </label>
+      <label class="field">
+        <span>Target Word Field</span>
+        <select id="set-field-word"></select>
+      </label>
+      <label class="field">
+        <span>Definition / Reading Field</span>
+        <select id="set-field-def"></select>
+      </label>
+      <label class="field">
+        <span>Context Sentence Field</span>
+        <select id="set-field-sent"></select>
+      </label>
+      <label class="field">
+        <span>Daily mining cap</span>
+        <input type="number" id="set-daily-cap" min="1" max="999" step="1">
+      </label>
+      <p class="muted small">Known words: <strong id="known-count">0</strong></p>
+    </details>
+
+    <details class="settings-group" open>
+      <summary>Dictionary</summary>
+      <label class="field">
+        <span>Load local dictionary (Yomitan <code>term_bank_*.json</code> or JMdict JSON)</span>
+        <input type="file" id="dict-files" accept=".json,application/json" multiple>
+      </label>
+      <p id="dict-status" class="muted small">No local dictionary loaded.</p>
+      <div class="btn-row">
+        <button type="button" id="dict-clear" class="btn btn-ghost">Clear local dictionary</button>
+      </div>
+      <label class="check">
+        <input type="checkbox" id="set-online-fallback">
+        <span>Online fallback (Jisho) when the local dictionary has no match</span>
+      </label>
+      <label class="field">
+        <span>CORS proxy prefix (used if a direct request is blocked)</span>
+        <input type="text" id="set-cors-proxy" placeholder="https://corsproxy.io/?url=" spellcheck="false">
+      </label>
+    </details>
+
+    <details class="settings-group">
+      <summary>Texthooker</summary>
+      <label class="check">
+        <input type="checkbox" id="set-clean-speaker">
+        <span>Strip speaker brackets 【…】</span>
+      </label>
+      <label class="check">
+        <input type="checkbox" id="set-clean-linebreaks">
+        <span>Remove stray line breaks</span>
+      </label>
+      <label class="check">
+        <input type="checkbox" id="set-clean-dupes">
+        <span>Skip consecutive duplicate lines</span>
+      </label>
+      <label class="field">
+        <span>Clipboard poll interval (ms)</span>
+        <input type="number" id="set-poll-interval" min="150" max="5000" step="50">
+      </label>
+      <label class="field">
+        <span>Textractor WebSocket URL</span>
+        <input type="text" id="set-ws-url" placeholder="ws://localhost:6677" spellcheck="false">
+      </label>
+    </details>
+  </aside>
+
+  <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
+</body>
+</html>
