@@ -183,6 +183,8 @@ Open a local `.pdf`. Pages render lazily, and the transparent text layer is toke
 
 **Vertical text (縦書き)** is laid out as real vertical columns in the invisible text layer, so you can tap, Shift+hover and drag-select down a column (including kana). Both kinds of vertical PDF are handled: ones that use a vertical font (most publisher PDFs) and ones where each character is placed separately (many converted or OCR'd books). Drag down a column to select a phrase. The popup opens beside the column instead of over it.
 
+Some PDFs (for example ones saved through iLovePDF or Word) draw kana with fonts that carry no character data. The real text is stored separately as *ActualText*, which PDF.js ignores, so those kana would otherwise be blank. JPMiner reads the ActualText from the page itself so that kana can be looked up. Furigana (small readings beside or above the text) are left out of the text layer so they don't end up in sentences. Presentation forms such as ︑ and ⾒ are converted to 、 and 見.
+
 ---
 
 ## 9. Triage & Backlog

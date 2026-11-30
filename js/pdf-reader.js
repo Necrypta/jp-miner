@@ -4,6 +4,7 @@
 
 import { loadTokenizer, isTokenizerReady, analyzeText, createTokenElement, renderAnnotated, prepareTexts } from './tokenizer.js';
 import { attachLookup, hidePopup } from './dictionary.js';
+import { applyActualText, cleanTextItems } from './pdf-text.js';
 
 const PDFJS_VERSION = '3.11.174';
 const PDFJS_BASE = `https://cdn.jsdelivr.net/npm/pdfjs-dist@${PDFJS_VERSION}`;
@@ -294,7 +295,10 @@ async function reannotateRendered() {
 async function ensureTextContent(page) {
   if (page.textContent) return;
   const pdfPage = await state.doc.getPage(page.num);
-  page.textContent = await pdfPage.getTextContent();
+  const textContent = await pdfPage.getTextContent({ includeMarkedContent: true });
+  await applyActualText(state.doc, pdfPage, textContent);
+  cleanTextItems(textContent);
+  page.textContent = textContent;
   const { text, ranges } = buildPageText(page.textContent.items);
   page.pageText = text;
   page.ranges = ranges;
