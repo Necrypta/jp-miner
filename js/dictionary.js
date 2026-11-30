@@ -2,7 +2,7 @@
 // Hybrid dictionary: offline IndexedDB (Yomitan term banks / JMdict JSON) with an
 // online Jisho fallback, plus the floating lookup popup with mining actions.
 
-import { katakanaToHiragana, hiraganaToKatakana, setPhrases, setDictionaryTerms, hasDictionaryTerm } from './tokenizer.js';
+import { katakanaToHiragana, hiraganaToKatakana, setPhrases, setDictionaryTerms, hasDictionaryTerm, analyzeSentenceAsync } from './tokenizer.js';
 import { deinflect, termsToTry } from './deinflect.js';
 import { addMinedNote, queueCsv, capReached } from './anki.js';
 import { listZipEntries, readZipEntryText } from './zip.js';
@@ -122,33 +122,54 @@ export async function clearDictionary() {
 
 const CUSTOM_PHRASES_KEY = 'jpminer.customPhrases';
 
-export function getCustomPhrases() {
+/** Saved custom phrases as {text, reading, definition} (older versions stored plain strings). */
+function readCustomPhraseList() {
   try {
     const list = JSON.parse(localStorage.getItem(CUSTOM_PHRASES_KEY) || '[]');
-    return Array.isArray(list) ? list.filter((p) => typeof p === 'string') : [];
+    if (!Array.isArray(list)) return [];
+    return list
+      .map((p) => (typeof p === 'string' ? { text: p, reading: '', definition: '' } : p))
+      .filter((p) => p && typeof p.text === 'string' && p.text);
   } catch {
     return [];
   }
 }
 
-function saveCustomPhrases(list) {
-  try { localStorage.setItem(CUSTOM_PHRASES_KEY, JSON.stringify([...new Set(list)])); } catch { /* quota */ }
+function writeCustomPhraseList(list) {
+  const byText = new Map();
+  for (const p of list) byText.set(p.text, { text: p.text, reading: p.reading || '', definition: p.definition || '' });
+  try { localStorage.setItem(CUSTOM_PHRASES_KEY, JSON.stringify([...byText.values()])); } catch { /* quota */ }
+}
+
+export function getCustomPhrases() {
+  return readCustomPhraseList().map((p) => p.text);
+}
+
+export function getCustomPhrase(text) {
+  return readCustomPhraseList().find((p) => p.text === text) || null;
 }
 
 export function isCustomPhrase(text) {
-  return getCustomPhrases().includes(text);
+  return !!getCustomPhrase(text);
 }
 
-export async function addCustomPhrase(text) {
+/** Add or update a custom phrase (text + optional reading/definition). */
+export async function saveCustomPhrase({ text, reading = '', definition = '' }) {
   const t = String(text || '').replace(/\s+/g, '');
   if (t.length < 2) throw new Error('Select at least two characters to save a phrase.');
-  saveCustomPhrases([...getCustomPhrases(), t]);
-  await refreshPhrases();
+  const list = readCustomPhraseList();
+  const isNew = !list.some((p) => p.text === t);
+  writeCustomPhraseList([...list.filter((p) => p.text !== t), { text: t, reading: reading.trim(), definition: definition.trim() }]);
+  if (isNew) await refreshPhrases();
   return t;
 }
 
+export async function addCustomPhrase(text) {
+  return saveCustomPhrase({ text });
+}
+
 export async function removeCustomPhrase(text) {
-  saveCustomPhrases(getCustomPhrases().filter((p) => p !== text));
+  writeCustomPhraseList(readCustomPhraseList().filter((p) => p.text !== text));
   await refreshPhrases();
 }
 
@@ -703,11 +724,11 @@ async function longestMatch(following, minLength) {
   return [];
 }
 
-export async function lookup({ base, surface, reading, following }) {
+export async function lookup({ base, surface, reading, following, exact = false }) {
   // Deinflected forms of the clicked text, for words kuromoji mis-analysed.
   const deinflected = surface ? deinflectToDictionary(surface).filter((d) => d.reasons.length) : [];
   const candidates = [...new Set([base, surface, ...deinflected.map((d) => d.term), reading, reading && hiraganaToKatakana(reading), base && katakanaToHiragana(base)].filter(Boolean))];
-  const key = `${candidates.join('|')}#${following ? following.slice(0, LONGEST_MATCH_CHARS) : ''}`;
+  const key = `${candidates.join('|')}#${following ? following.slice(0, LONGEST_MATCH_CHARS) : ''}#${exact ? 'x' : ''}`;
   if (lookupCache.has(key)) return lookupCache.get(key);
   let result = { entries: [], source: '' };
   try {
@@ -727,6 +748,11 @@ export async function lookup({ base, surface, reading, following }) {
     try {
       let online = await jishoLookup(base || surface);
       if (!online.length && surface && surface !== base) online = await jishoLookup(surface);
+      if (exact) {
+        // Jisho search returns the words inside a phrase; only an exact match is the phrase itself.
+        const wanted = new Set([base, surface, base && katakanaToHiragana(base)].filter(Boolean));
+        online = online.filter((e) => wanted.has(e.term) || wanted.has(e.reading));
+      }
       result = { entries: online, source: 'jisho.org' };
     } catch (err) {
       result = { entries: [], source: 'jisho.org', error: `Online lookup failed: ${err.message}` };
@@ -748,6 +774,7 @@ function el(tag, props = {}, children = []) {
     if (v === undefined || v === null || v === false) continue;
     if (k === 'class') node.className = v;
     else if (k === 'text') node.textContent = v;
+    else if (k === 'value') node.value = v;
     else if (k.startsWith('on')) node.addEventListener(k.slice(2), v);
     else if (k in node && typeof v !== 'string') node[k] = v;
     else node.setAttribute(k, v === true ? '' : v);
@@ -798,9 +825,153 @@ function highlightText() {
   return (entry && entry.matched) || q.surface;
 }
 
+/* ---- "My definition" entries for custom phrases ---- */
+
+function makeCustomEntry(text, saved, reading) {
+  return {
+    custom: true,
+    term: text,
+    reading: (saved && saved.reading) || '',
+    readingEdited: !!(saved && saved.reading),
+    definition: (saved && saved.definition) || '',
+    definitionEdited: !!(saved && saved.definition),
+    fallbackReading: reading || '',
+    senses: [],
+    parts: null,
+  };
+}
+
+function customDefinitionHtml(text) {
+  return escapeHtml(text.trim()).replace(/\r?\n/g, '<br>');
+}
+
+/** Definition text generated from the ticked senses of the phrase's words. */
+function definitionFromParts(entry) {
+  return (entry.parts || [])
+    .map((part) => {
+      const glosses = part.senses.filter((_, i) => part.checked.has(i)).map((sense) => sense.glosses.join(', '));
+      return glosses.length ? `${part.term}: ${glosses.join('; ')}` : '';
+    })
+    .filter(Boolean)
+    .join('\n');
+}
+
+/** Split the phrase into its words (tokenizer) and look each one up. */
+async function loadParts(entry) {
+  let analysis = null;
+  try {
+    // Split into the underlying words: don't merge the phrase back into itself.
+    analysis = await analyzeSentenceAsync(entry.term, app.knownWords, { noPhrases: true });
+  } catch {
+    entry.parts = [];
+    return;
+  }
+  if (!entry.readingEdited) {
+    entry.reading = analysis.tokens.map((t) => t.reading || katakanaToHiragana(t.surface)).join('');
+  }
+  const words = [];
+  for (const t of analysis.tokens) {
+    if (!t.isContent || t.base === entry.term || words.some((w) => w.base === t.base)) continue;
+    words.push(t);
+  }
+  const parts = [];
+  for (const t of words.slice(0, 8)) {
+    try {
+      const res = await lookup({ base: t.base, surface: t.surface, reading: t.reading, exact: true });
+      const e = res.entries[0];
+      if (e && !parts.some((x) => x.term === e.term)) parts.push({ term: e.term, reading: e.reading, senses: e.senses.slice(0, 3), checked: new Set([0]) });
+    } catch { /* skip */ }
+  }
+  entry.parts = parts;
+  if (!entry.definitionEdited) entry.definition = definitionFromParts(entry);
+}
+
+/** Editor for a custom phrase: reading, definition, and the words it's built from. */
+function renderCustomEntry(entry, onChange) {
+  const box = el('div', { class: 'dp-custom' });
+  const reading = el('input', {
+    type: 'text',
+    class: 'dp-custom-reading',
+    lang: 'ja',
+    value: entry.reading || entry.fallbackReading,
+    placeholder: 'Reading (kana)',
+    oninput: () => { entry.reading = reading.value; entry.readingEdited = true; },
+  });
+  const def = el('textarea', {
+    class: 'dp-custom-def',
+    rows: 3,
+    placeholder: 'My definition — write one, or tick senses of the words below',
+    value: entry.definition,
+    oninput: () => { entry.definition = def.value; entry.definitionEdited = true; onChange(); },
+  });
+  const partsBox = el('div', { class: 'dp-parts' });
+  const fillParts = () => {
+    partsBox.textContent = '';
+    if (!entry.parts) {
+      partsBox.appendChild(el('p', { class: 'dp-msg', text: 'Looking up the words in this phrase…' }));
+      return;
+    }
+    if (!entry.parts.length) {
+      partsBox.appendChild(el('p', { class: 'dp-msg', text: 'No dictionary entries for the words in this phrase.' }));
+      return;
+    }
+    partsBox.appendChild(el('div', { class: 'dp-parts-title', text: 'Built from' }));
+    for (const part of entry.parts) {
+      const list = el('ul', { class: 'dp-senses' });
+      part.senses.forEach((sense, i) => {
+        const cb = el('input', {
+          type: 'checkbox',
+          checked: part.checked.has(i),
+          onchange: () => {
+            if (cb.checked) part.checked.add(i);
+            else part.checked.delete(i);
+            if (!entry.definitionEdited) {
+              entry.definition = definitionFromParts(entry);
+              def.value = entry.definition;
+            }
+            onChange();
+          },
+        });
+        list.appendChild(el('li', {}, el('label', { class: 'dp-sense' }, [cb, el('span', { text: sense.glosses.join('; ') })])));
+      });
+      partsBox.appendChild(el('div', { class: 'dp-part' }, [
+        el('div', { class: 'dp-part-word', lang: 'ja', text: part.reading && part.reading !== part.term ? `${part.term}【${part.reading}】` : part.term }),
+        list,
+      ]));
+    }
+  };
+  fillParts();
+  if (!entry.parts) {
+    const reqId = popupState.requestId;
+    loadParts(entry).then(() => {
+      if (reqId !== popupState.requestId || !box.isConnected) return;
+      if (!entry.readingEdited) reading.value = entry.reading;
+      if (!entry.definitionEdited) def.value = entry.definition;
+      fillParts();
+      onChange();
+      positionPopup();
+    });
+  }
+  box.append(
+    el('label', { class: 'dp-custom-label', text: 'Reading' }), reading,
+    el('label', { class: 'dp-custom-label', text: 'My definition' }), def,
+    partsBox,
+  );
+  return box;
+}
+
 function currentPayload() {
   const q = popupState.query;
   const entry = popupState.entries[popupState.entryIdx];
+  if (entry && entry.custom) {
+    return {
+      word: entry.term,
+      base: entry.term,
+      reading: (entry.reading || entry.fallbackReading || '').trim(),
+      definition: customDefinitionHtml(entry.definition || ''),
+      sentence: buildSentenceHtml(q.sentence, highlightText()),
+    };
+  }
   const word = entry ? entry.term : (q.base || q.surface);
   return {
     word,
@@ -871,10 +1042,32 @@ function renderSenses(entry, onSelectionChange) {
   return { list, sync };
 }
 
-function renderPhraseButton(q) {
+function renderPhraseButtons(q) {
   const text = q.base || q.surface;
+  const entry = popupState.entries[popupState.entryIdx];
+  const custom = entry && entry.custom ? entry : null;
+  const buttons = [];
+  const fields = () => ({
+    text,
+    reading: custom ? (custom.reading || custom.fallbackReading || '') : '',
+    definition: custom ? (custom.definition || '') : '',
+  });
   if (isCustomPhrase(text)) {
-    return el('button', {
+    if (custom) {
+      buttons.push(el('button', {
+        type: 'button',
+        class: 'btn btn-ghost dp-phrase-btn',
+        text: 'Save definition',
+        title: 'Keep this reading and definition for the phrase',
+        onclick: async () => {
+          await saveCustomPhrase(fields());
+          custom.readingEdited = true;
+          custom.definitionEdited = true;
+          app.toast(`Saved the definition of 「${text}」.`, 'success');
+        },
+      }));
+    }
+    buttons.push(el('button', {
       type: 'button',
       class: 'btn btn-ghost dp-phrase-btn',
       text: 'Remove phrase',
@@ -884,24 +1077,25 @@ function renderPhraseButton(q) {
         app.toast(`「${text}」 is no longer treated as a phrase.`);
         hidePopup();
       },
-    });
+    }));
+  } else if (q.selection) {
+    buttons.push(el('button', {
+      type: 'button',
+      class: 'btn btn-ghost dp-phrase-btn',
+      text: 'Save as phrase',
+      title: 'Treat this text as one word from now on (underlined, looked up and mined as a unit), with this reading and definition',
+      onclick: async () => {
+        try {
+          const saved = await saveCustomPhrase(fields());
+          app.toast(`Saved 「${saved}」 as a phrase.`, 'success');
+          hidePopup();
+        } catch (err) {
+          app.toast(err.message, 'error');
+        }
+      },
+    }));
   }
-  if (!q.selection) return null;
-  return el('button', {
-    type: 'button',
-    class: 'btn btn-ghost dp-phrase-btn',
-    text: 'Save as phrase',
-    title: 'Treat this text as one word from now on (underlined, looked up and mined as a unit)',
-    onclick: async () => {
-      try {
-        const saved = await addCustomPhrase(text);
-        app.toast(`Saved 「${saved}」 as a phrase.`, 'success');
-        hidePopup();
-      } catch (err) {
-        app.toast(err.message, 'error');
-      }
-    },
-  });
+  return buttons;
 }
 
 function renderPopup() {
@@ -913,13 +1107,13 @@ function renderPopup() {
 
   const title = el('div', {}, [
     el('div', { class: 'dp-word', lang: 'ja', text: entry ? entry.term : (q.base || q.surface) }),
-    (entry && entry.reading && entry.reading !== entry.term) || (!entry && q.reading && q.reading !== q.base)
+    (entry && !entry.custom && entry.reading && entry.reading !== entry.term) || (!entry && q.reading && q.reading !== q.base)
       ? el('div', { class: 'dp-reading', lang: 'ja', text: entry ? entry.reading : q.reading }) : null,
     entry && entry.deinflection
       ? el('div', { class: 'dp-deinflect', lang: 'ja', text: `${entry.deinflection.from} → ${entry.term} · ${entry.deinflection.reasons.join(' · ')}` })
       : null,
     el('div', { class: 'dp-source' }, [
-      popupState.source || '',
+      entry && entry.custom ? 'My phrases' : (popupState.source || ''),
       known ? el('span', { class: 'tag good dp-known', text: 'known' }) : null,
     ]),
   ]);
@@ -937,20 +1131,33 @@ function renderPopup() {
     if (popupState.entries.length > 1) {
       p.appendChild(el('div', { class: 'dp-entries' }, popupState.entries.map((e, i) => el('button', {
         type: 'button',
-        class: e.matched ? 'btn dp-entry-btn dp-entry-phrase' : 'btn dp-entry-btn',
+        class: e.custom ? 'btn dp-entry-btn dp-entry-custom' : (e.matched ? 'btn dp-entry-btn dp-entry-phrase' : 'btn dp-entry-btn'),
         'aria-pressed': String(i === popupState.entryIdx),
-        title: e.matched ? 'Longer match starting at this word' : '',
-        text: e.reading && e.reading !== e.term ? `${e.term}【${e.reading}】` : e.term,
+        title: e.custom ? 'Your own definition for this phrase' : (e.matched ? 'Longer match starting at this word' : ''),
+        text: e.custom ? 'My definition' : (e.reading && e.reading !== e.term ? `${e.term}【${e.reading}】` : e.term),
         onclick: () => { selectEntry(i); renderPopup(); },
       }))));
     }
-    senses = renderSenses(entry, (count) => {
-      const none = count === 0;
-      sendBtn.disabled = none;
-      csvBtn.disabled = none;
-      hint.hidden = !none;
-    });
-    p.appendChild(senses.list);
+    if (entry.custom) {
+      const sync = () => {
+        const empty = !(entry.definition || '').trim();
+        sendBtn.disabled = empty;
+        csvBtn.disabled = empty;
+        hint.textContent = 'Write or pick a definition.';
+        hint.hidden = !empty;
+      };
+      p.appendChild(renderCustomEntry(entry, sync));
+      senses = { sync };
+    } else {
+      senses = renderSenses(entry, (count) => {
+        const none = count === 0;
+        sendBtn.disabled = none;
+        csvBtn.disabled = none;
+        hint.textContent = 'Select at least one definition.';
+        hint.hidden = !none;
+      });
+      p.appendChild(senses.list);
+    }
   }
 
   if (q.sentence) p.appendChild(renderSentence(q.sentence, highlightText()));
@@ -996,8 +1203,8 @@ function renderPopup() {
   const hint = el('p', { class: 'dp-hint', text: 'Select at least one definition.', hidden: true });
   p.appendChild(hint);
   p.appendChild(el('div', { class: 'dp-actions' }, [sendBtn, csvBtn]));
-  const phraseBtn = popupState.loading ? null : renderPhraseButton(q);
-  if (phraseBtn) p.appendChild(el('div', { class: 'dp-extra' }, phraseBtn));
+  const phraseBtns = popupState.loading ? [] : renderPhraseButtons(q);
+  if (phraseBtns.length) p.appendChild(el('div', { class: 'dp-extra' }, phraseBtns));
   if (senses) senses.sync();
   positionPopup();
 }
@@ -1051,9 +1258,18 @@ export async function showPopup(query, anchor, rect) {
   if (anchor) anchor.classList.add('tok-active');
   ui.popup.hidden = false;
   renderPopup();
-  const res = await lookup(query);
+  const isPhraseQuery = !!(query.selection || query.phrase);
+  const res = await lookup({ ...query, exact: isPhraseQuery });
   if (reqId !== popupState.requestId) return;
-  Object.assign(popupState, { entries: res.entries, source: res.source, error: res.error || '', loading: false });
+  let entries = res.entries;
+  const text = query.base || query.surface;
+  const saved = getCustomPhrase(text);
+  // Phrases made of several words have no dictionary entry: offer "My definition".
+  if (saved || query.selection || (query.phrase && !entries.length)) {
+    const custom = makeCustomEntry(text, saved, query.reading);
+    entries = saved && saved.definition ? [custom, ...entries] : [...entries, custom];
+  }
+  Object.assign(popupState, { entries, source: res.source, error: res.error || '', loading: false });
   renderPopup();
 }
 
@@ -1082,6 +1298,7 @@ function tokenQuery(tok) {
     // Text from this word to the end of the sentence, for longest-match lookups.
     // Phrase tokens are already whole phrases, so they skip it.
     following: tok.classList.contains('tok-phrase') || offset < 0 ? '' : sentence.slice(offset),
+    phrase: tok.classList.contains('tok-phrase'),
   };
 }
 

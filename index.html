@@ -178,10 +178,11 @@
         <span>Target Export Deck</span>
         <select id="set-deck"></select>
       </label>
-      <label class="field">
-        <span>Known Words Source</span>
-        <select id="set-known-source"></select>
-      </label>
+      <div class="field">
+        <span>Known Words Source — tick any decks (e.g. your N5, N4 and mining decks)</span>
+        <input type="search" id="known-filter" placeholder="Filter decks…" hidden spellcheck="false">
+        <div id="known-sources" class="check-list" role="group" aria-label="Known words decks"></div>
+      </div>
       <label class="check">
         <input type="checkbox" id="set-known-exclude-suspended">
         <span>Exclude suspended cards from known words</span>

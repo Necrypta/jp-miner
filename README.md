@@ -71,7 +71,7 @@ The first visit downloads the kuromoji dictionary (about 17 MB, from jsDelivr) i
 
 3. In JP Miner, open **Settings → AnkiConnect** and press **Connect / Refresh**. Then choose:
    - **Target Export Deck**: where mined cards go. The daily counter and the triage view use it too.
-   - **Known Words Source**: the target deck, all decks, or any one deck. By default, suspended cards don't count as known, which is what the 1T backlog relies on.
+   - **Known Words Source**: tick any combination of decks, even ones in different deck groups (for example `JLPT::N5`, `Core::N4` and your mining deck), or **All decks**. Subdecks are included. Each deck can use its own note type: the word field is found per note (the mapped Target Word Field, then fields named like `Expression`/`Word`/`Vocab`, then the first field). After syncing, the status line shows how many words each deck contributed. By default, suspended cards don't count as known, which is what the 1T backlog relies on.
    - **Note Type**: its fields are loaded, and the three mapping dropdowns are matched automatically (`Front`/`Expression`/`Word`, `Back`/`Meaning`/`Glossary`, `Sentence`/`Context`). You can override them.
    - **Daily mining cap**: 20 by default.
 
@@ -146,6 +146,13 @@ With no local match, the app queries `https://jisho.org/api/v1/search/words`. Ji
 - **Dictionary phrases**: when you import a dictionary, entries tagged as expressions, idioms, proverbs or yojijukugo (`exp`, `id`, `proverb`, `yoji`) become phrases. Wherever such a phrase appears, its words are merged into one unit. The unit is underlined as one word, counted as one unknown for 1T, and looked up and mined whole. Conjugated endings still match (e.g. 如し in its dictionary form).
 - **Longest match**: clicking or hovering a word also searches your local dictionary for the longest entry starting at that word, like Nazeka does. Such entries come first in the popup's entry buttons (dashed border), and the whole match is bolded in the mined sentence.
 - **Your own phrases**: select text in the VN log, a PDF or the triage view (drag with the mouse, or long-press and drag the handles on a tablet). The popup looks up exactly that text and offers **Save as phrase**. Saved phrases are stored in this browser and merged like dictionary phrases. Click one later to get **Remove phrase**.
+- **Definitions for your own phrases**: a phrase made of several words usually has no dictionary entry, so the popup shows **My definition** instead:
+  - The reading is filled in from the words; you can edit it.
+  - **Built from** lists each word in the phrase with its first senses. Ticking senses fills the definition (e.g. `花びら: petal` / `静か: quiet`) until you type your own text, which is then kept as written.
+  - **Save as phrase** saves the phrase together with its reading and definition. For a saved phrase, **Save definition** stores later edits.
+  - Send to Anki and Queue CSV use that reading and definition.
+  - If the dictionary does have an entry for the phrase, it is shown too, and **My definition** is an extra entry button.
+  - Jisho results only count when they match the whole phrase.
 - **Several definitions**: the popup lists every sense with a checkbox. The first is ticked; tick any others, or use **All senses**. The card gets the ticked senses in dictionary order, numbered.
 
 ## 7. Texthooker (VN mode)

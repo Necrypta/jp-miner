@@ -508,7 +508,7 @@ function isKnownForms(forms, knownSet, exclude) {
   return forms.some((f) => knownSet.has(f));
 }
 
-function analyzeSpan(span, knownSet, exclude) {
+function analyzeSpan(span, knownSet, exclude, noPhrases = false) {
   const raw = tokenize(span.text);
   // Locate each token in the sentence.
   const items = [];
@@ -524,7 +524,7 @@ function analyzeSpan(span, knownSet, exclude) {
   const tokens = [];
   const unknownLemmas = new Set();
   for (let i = 0; i < items.length;) {
-    const m = matchPhrase(items, i);
+    const m = noPhrases ? null : matchPhrase(items, i);
     if (m) {
       const run = items.slice(i, m.end + 1);
       const surface = run.map((x) => x.surface).join('');
@@ -627,7 +627,7 @@ export function analyzeText(text, knownSet, opts = {}) {
  */
 export function analyzeSentence(sentence, knownSet, opts = {}) {
   const text = String(sentence || '').trim();
-  return analyzeSpan({ text, start: 0, end: text.length }, knownSet, opts.exclude || null);
+  return analyzeSpan({ text, start: 0, end: text.length }, knownSet, opts.exclude || null, !!opts.noPhrases);
 }
 
 /* ------------------------------------------------------------------------ */
