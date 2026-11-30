@@ -151,6 +151,7 @@ input[type="range"] { width: 100%; min-height: var(--touch); accent-color: var(-
 input[type="checkbox"] { width: 20px; height: 20px; accent-color: var(--accent); margin: 0; flex: none; }
 input[type="file"] { max-width: 100%; color: var(--text-muted); }
 
+.switch.unavailable { opacity: 0.5; cursor: not-allowed; text-decoration: line-through; }
 .switch,
 .check {
   display: inline-flex;
