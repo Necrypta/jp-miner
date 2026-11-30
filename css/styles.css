@@ -465,6 +465,7 @@ input[type="file"] { max-width: 100%; color: var(--text-muted); }
 .dict-popup .dp-msg { color: var(--text-muted); padding: 12px 0; }
 .dict-popup .dp-known { margin-left: 6px; }
 .dict-popup .dp-sense-all { color: var(--text-muted); }
+.dict-popup .dp-deinflect { font-size: 0.8rem; color: var(--text-muted); margin-top: 2px; }
 .dict-popup .dp-entry-phrase { border-style: dashed; }
 .dict-popup .dp-hint { margin: 0 0 6px; color: var(--warning); font-size: 0.85rem; }
 .dict-popup .dp-extra { display: flex; justify-content: flex-end; margin-top: 8px; }

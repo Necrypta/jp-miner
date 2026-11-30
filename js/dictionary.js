@@ -2,7 +2,8 @@
 // Hybrid dictionary: offline IndexedDB (Yomitan term banks / JMdict JSON) with an
 // online Jisho fallback, plus the floating lookup popup with mining actions.
 
-import { katakanaToHiragana, hiraganaToKatakana, setPhrases } from './tokenizer.js';
+import { katakanaToHiragana, hiraganaToKatakana, setPhrases, setDictionaryTerms, hasDictionaryTerm } from './tokenizer.js';
+import { deinflect, termsToTry } from './deinflect.js';
 import { addMinedNote, queueCsv, capReached } from './anki.js';
 import { listZipEntries, readZipEntryText } from './zip.js';
 
@@ -151,11 +152,42 @@ export async function removeCustomPhrase(text) {
   await refreshPhrases();
 }
 
-/** Push dictionary expressions + custom phrases to the tokenizer and re-annotate. */
+/** Every distinct headword in IndexedDB (used once for dictionaries imported before term lists were stored). */
+async function buildTermList() {
+  const db = await openDb();
+  return new Promise((resolve, reject) => {
+    const out = [];
+    const req = db.transaction(TERMS).objectStore(TERMS).index('term').openKeyCursor(null, 'nextunique');
+    req.onsuccess = () => {
+      const cursor = req.result;
+      if (cursor) {
+        out.push(cursor.key);
+        cursor.continue();
+      } else {
+        resolve(out);
+      }
+    };
+    req.onerror = () => reject(req.error);
+  });
+}
+
+/**
+ * Push dictionary expressions, custom phrases and the dictionary's headwords
+ * to the tokenizer, then re-annotate.
+ */
 async function refreshPhrases() {
   let fromDict = [];
-  try { fromDict = (await getMeta('phrases')) || []; } catch { /* no IndexedDB */ }
+  let terms = [];
+  try {
+    fromDict = (await getMeta('phrases')) || [];
+    terms = await getMeta('terms');
+    if (!terms && (await countTerms()) > 0) {
+      terms = await buildTermList();
+      await setMeta('terms', terms);
+    }
+  } catch { /* no IndexedDB */ }
   setPhrases([...fromDict, ...getCustomPhrases()]);
+  setDictionaryTerms(new Set(terms || []));
   app.emit('known-changed');
 }
 
@@ -387,9 +419,11 @@ export function parseDictionaryJson(data, source) {
 }
 
 let importPhrases = new Set();
+let importTerms = new Set();
 
 async function storeRecords(records, label, done, total) {
   for (const phrase of collectPhrases(records)) importPhrases.add(phrase);
+  for (const r of records) importTerms.add(r.term);
   for (let i = 0; i < records.length; i += WRITE_BATCH) {
     await putBatch(records.slice(i, i + WRITE_BATCH));
     setDictStatus(`Importing ${label}: ${Math.min(i + WRITE_BATCH, records.length).toLocaleString()} / ${records.length.toLocaleString()} entries…`);
@@ -451,6 +485,7 @@ export async function loadDictionaryFiles(files) {
   const skipped = [];
   const loaded = (await getMeta('files')) || [];
   importPhrases = new Set();
+  importTerms = new Set();
   setDictBusy(true);
   try {
     for (let fi = 0; fi < list.length; fi++) {
@@ -479,8 +514,13 @@ export async function loadDictionaryFiles(files) {
       const existing = (await getMeta('phrases')) || [];
       await setMeta('phrases', [...new Set([...existing, ...importPhrases])]);
     }
+    if (importTerms.size) {
+      const existing = (await getMeta('terms')) || (await buildTermList());
+      await setMeta('terms', [...new Set([...existing, ...importTerms])]);
+    }
   } finally {
     importPhrases = new Set();
+    importTerms = new Set();
     setDictBusy(false);
     lookupCache.clear();
     await refreshDictStatus();
@@ -628,30 +668,55 @@ async function jishoLookup(word) {
  */
 const LONGEST_MATCH_CHARS = 25;
 
+/** Dictionary forms of `text` that exist in the local dictionary, with how they were derived. */
+function deinflectToDictionary(text) {
+  const out = [];
+  for (const cand of deinflect(text)) {
+    for (const term of termsToTry(cand)) {
+      if (hasDictionaryTerm(term) && !out.some((o) => o.term === term)) out.push({ term, reasons: cand.reasons });
+    }
+  }
+  return out;
+}
+
 /**
- * Nazeka-style longest match: the longest dictionary term that the text
- * starting at the hovered word begins with, if longer than the word itself
- * (e.g. clicking 過ぎ in 過ぎたるは猶及ばざるが如し finds the whole proverb).
+ * Nazeka/Yomitan-style longest match: the longest prefix of the text starting
+ * at the hovered word that is a dictionary word, after deinflection, if longer
+ * than the word itself. Clicking キモ in キモくなんか… finds キモい via キモく.
  */
 async function longestMatch(following, minLength) {
   if (!localCount || !following) return [];
   const text = following.slice(0, LONGEST_MATCH_CHARS);
   for (let len = text.length; len > minLength; len--) {
-    const candidate = text.slice(0, len);
-    const recs = await getByIndex('term', candidate);
-    if (recs.length) return mergeEntries(recs, 'local').map((e) => ({ ...e, matched: candidate }));
+    const prefix = text.slice(0, len);
+    for (const { term, reasons } of deinflectToDictionary(prefix)) {
+      const recs = await getByIndex('term', term);
+      if (recs.length) {
+        return mergeEntries(recs, 'local').map((e) => ({
+          ...e,
+          matched: prefix,
+          deinflection: reasons.length ? { from: prefix, reasons } : null,
+        }));
+      }
+    }
   }
   return [];
 }
 
 export async function lookup({ base, surface, reading, following }) {
-  const candidates = [...new Set([base, surface, reading, reading && hiraganaToKatakana(reading), base && katakanaToHiragana(base)].filter(Boolean))];
+  // Deinflected forms of the clicked text, for words kuromoji mis-analysed.
+  const deinflected = surface ? deinflectToDictionary(surface).filter((d) => d.reasons.length) : [];
+  const candidates = [...new Set([base, surface, ...deinflected.map((d) => d.term), reading, reading && hiraganaToKatakana(reading), base && katakanaToHiragana(base)].filter(Boolean))];
   const key = `${candidates.join('|')}#${following ? following.slice(0, LONGEST_MATCH_CHARS) : ''}`;
   if (lookupCache.has(key)) return lookupCache.get(key);
   let result = { entries: [], source: '' };
   try {
     const longer = await longestMatch(following, (surface || base || '').length);
-    const local = await localLookup(candidates);
+    const local = (await localLookup(candidates)).map((e) => {
+      if (e.term === surface) return e;
+      const d = deinflected.find((x) => x.term === e.term);
+      return d ? { ...e, deinflection: { from: surface, reasons: d.reasons } } : e;
+    });
     const seen = new Set(longer.map((e) => `${e.term}|${e.reading}`));
     const entries = [...longer, ...local.filter((e) => !seen.has(`${e.term}|${e.reading}`))];
     if (entries.length) result = { entries, source: 'Local dictionary' };
@@ -850,6 +915,9 @@ function renderPopup() {
     el('div', { class: 'dp-word', lang: 'ja', text: entry ? entry.term : (q.base || q.surface) }),
     (entry && entry.reading && entry.reading !== entry.term) || (!entry && q.reading && q.reading !== q.base)
       ? el('div', { class: 'dp-reading', lang: 'ja', text: entry ? entry.reading : q.reading }) : null,
+    entry && entry.deinflection
+      ? el('div', { class: 'dp-deinflect', lang: 'ja', text: `${entry.deinflection.from} → ${entry.term} · ${entry.deinflection.reasons.join(' · ')}` })
+      : null,
     el('div', { class: 'dp-source' }, [
       popupState.source || '',
       known ? el('span', { class: 'tag good dp-known', text: 'known' }) : null,

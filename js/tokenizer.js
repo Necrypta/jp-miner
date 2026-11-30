@@ -2,6 +2,8 @@
 // Client-side Japanese morphological analysis (kuromoji.js + IPADIC), known-word
 // comparison and 1T (exactly one unknown target word) sentence detection.
 
+import { deinflect, termsToTry, typeToPos } from './deinflect.js';
+
 export const DIC_PATH = 'https://cdn.jsdelivr.net/npm/kuromoji@0.1.2/dict/';
 
 export const KUROMOJI_URL = 'https://cdn.jsdelivr.net/npm/kuromoji@0.1.2/build/kuromoji.js';
@@ -274,25 +276,70 @@ export function lemma(tok) {
 }
 
 const CONTENT_POS = new Set(['名詞', '動詞', '形容詞', '副詞']);
-// Noun sub-types that are grammar, numbers, names, pronouns or suffixes.
-const EXCLUDED_NOUN_DETAIL = new Set(['固有名詞', '数', '非自立', '代名詞', '接尾', '特殊', '接続詞的', '動詞非自立的']);
+// Noun sub-types that are grammar, numbers or suffixes. Proper nouns and
+// pronouns are handled separately below.
+const EXCLUDED_NOUN_DETAIL = new Set(['数', '非自立', '接尾', '特殊', '接続詞的', '動詞非自立的']);
+// Proper nouns that are names of people, places and organisations.
+const NAME_DETAIL = new Set(['人名', '地域', '組織']);
 // Auxiliary/suffix verbs and adjectives (てしまう, ない-like 非自立 etc.).
 const EXCLUDED_PREDICATE_DETAIL = new Set(['非自立', '接尾']);
-// Ultra-frequent function-like verbs that are never mining targets.
-const GRAMMAR_LEMMAS = new Set(['する', 'ある', 'いる', 'なる', 'くる', '来る', 'いう', 'おる', 'できる']);
+// Ultra-frequent function-like words that are never mining targets.
+const GRAMMAR_LEMMAS = new Set(['する', 'ある', 'いる', 'なる', 'くる', '来る', 'いう', 'おる', 'できる', 'ない']);
 // Punctuation / symbols / digits / Latin-only strings are never words to learn.
 const NON_WORD_RE = /^[\s\p{P}\p{S}\p{N}A-Za-z　]*$/u;
+const HIRAGANA_ONLY_RE = /^[ぁ-ゟ]+$/;
+const KANA_ONLY_RE = /^[ぁ-ヿー]+$/;
+const KATAKANA_RE = /^[ァ-ヺー]+$/;
+const HAS_KANJI_RE = /[㐀-鿿々〆]/;
+// Small kana / long-vowel mark can't start a word (ぁん, ーっ, ゃ…).
+const BAD_START_RE = /^[ぁぃぅぇぉゃゅょゎっァィゥェォャュョヮッヵヶー]/;
+
+// Headwords of the imported dictionaries (for dictionary-guided fixes).
+let dictionaryTerms = new Set();
+
+/** Provide the set of dictionary headwords (empty when no local dictionary). */
+export function setDictionaryTerms(terms) {
+  dictionaryTerms = terms instanceof Set ? terms : new Set(terms);
+}
+
+export function hasDictionaryTerm(term) {
+  return dictionaryTerms.has(term);
+}
 
 export function isProperNoun(tok) {
   return tok.pos === '名詞' && tok.pos_detail_1 === '固有名詞';
 }
 
+/** Junk produced by kuromoji for text missing from its dictionary (ぁん, ー, stray kana). */
+function isJunkToken(tok) {
+  const surface = tok.surface_form;
+  if (BAD_START_RE.test(surface)) return true;
+  if (tok.word_type === 'UNKNOWN') {
+    // Unknown katakana runs of 2+ chars are usually loanwords; keep those.
+    if (surface.length < 2 || !KATAKANA_RE.test(surface)) return true;
+  }
+  // One hiragana character on its own isn't a word (く, い, かっ's pieces…).
+  if ((tok.pos === '動詞' || tok.pos === '形容詞') && surface.length === 1 && HIRAGANA_ONLY_RE.test(surface)) return true;
+  return false;
+}
+
 /** True for content words (nouns, verbs, adjectives, adverbs) that can be mining targets. */
 export function isContentWord(tok) {
   if (!CONTENT_POS.has(tok.pos)) return false;
-  if (tok.pos === '名詞' && EXCLUDED_NOUN_DETAIL.has(tok.pos_detail_1)) return false;
-  if ((tok.pos === '動詞' || tok.pos === '形容詞') && EXCLUDED_PREDICATE_DETAIL.has(tok.pos_detail_1)) return false;
   if (NON_WORD_RE.test(tok.surface_form)) return false;
+  if (isJunkToken(tok)) return false;
+  if (tok.pos === '名詞') {
+    if (EXCLUDED_NOUN_DETAIL.has(tok.pos_detail_1)) return false;
+    // Pronouns: 俺 / 彼女 / 貴方 are words to learn; これ / それ / なん are grammar.
+    if (tok.pos_detail_1 === '代名詞' && !HAS_KANJI_RE.test(tok.surface_form)) return false;
+    if (tok.pos_detail_1 === '固有名詞') {
+      // Names of people/places/organisations are skipped. Other "proper nouns"
+      // are often IPADIC mislabels (キモ, slang); count them if the dictionary has them.
+      if (NAME_DETAIL.has(tok.pos_detail_2)) return false;
+      if (!dictionaryTerms.has(tok.surface_form) && !dictionaryTerms.has(lemma(tok))) return false;
+    }
+  }
+  if ((tok.pos === '動詞' || tok.pos === '形容詞') && EXCLUDED_PREDICATE_DETAIL.has(tok.pos_detail_1)) return false;
   if (GRAMMAR_LEMMAS.has(lemma(tok))) return false;
   return true;
 }
@@ -412,6 +459,50 @@ function matchPhrase(items, i) {
   return match;
 }
 
+/* ------------------------------------------------------------------------ */
+/* Dictionary-guided fixes for kuromoji mis-segmentation                     */
+/* ------------------------------------------------------------------------ */
+
+// IPADIC lacks slang and many newer words, so e.g. キモく comes out as
+// キモ (proper noun "liver") + く (nonsense adjective). At such suspicious spots,
+// join the following tokens, deinflect them (キモく → キモい) and keep the
+// longest run that is a real dictionary word. Ordinary words are never touched.
+const MAX_FIX_TOKENS = 5;
+const STRAY_KANA = new Set(['い', 'く', 'かっ', 'け', 'さ', 'き', 'ぇ', 'っ']);
+
+function isStrayKana(t) {
+  if (!t) return false;
+  const surface = t.surface_form;
+  if (BAD_START_RE.test(surface)) return true;
+  return STRAY_KANA.has(surface) && ['名詞', '動詞', '形容詞', '助動詞'].includes(t.pos);
+}
+
+function isSuspicious(items, i) {
+  const t = items[i].t;
+  const surface = items[i].surface;
+  if (NON_WORD_RE.test(surface)) return false;
+  if (t.word_type === 'UNKNOWN') return true;
+  if (isProperNoun(t) && KANA_ONLY_RE.test(surface)) return true;
+  return isStrayKana(items[i + 1] && items[i + 1].t);
+}
+
+/** @returns {{end:number, term:string, type:string|null}|null} */
+function matchDictionaryFix(items, i) {
+  if (!dictionaryTerms.size || !isSuspicious(items, i)) return null;
+  const last = Math.min(items.length - 1, i + MAX_FIX_TOKENS - 1);
+  for (let j = last; j > i; j--) {
+    const run = items.slice(i, j + 1);
+    if (run.some((x) => NON_WORD_RE.test(x.surface))) continue;
+    const text = run.map((x) => x.surface).join('');
+    for (const cand of deinflect(text)) {
+      for (const term of termsToTry(cand)) {
+        if (term !== items[i].surface && dictionaryTerms.has(term)) return { end: j, term, type: cand.type };
+      }
+    }
+  }
+  return null;
+}
+
 function isKnownForms(forms, knownSet, exclude) {
   if (exclude && forms.some((f) => exclude.has(f))) return false;
   return forms.some((f) => knownSet.has(f));
@@ -455,6 +546,31 @@ function analyzeSpan(span, knownSet, exclude) {
         isTarget: false,
       });
       i = m.end + 1;
+      continue;
+    }
+    const fix = matchDictionaryFix(items, i);
+    if (fix) {
+      const run = items.slice(i, fix.end + 1);
+      const surface = run.map((x) => x.surface).join('');
+      const content = !GRAMMAR_LEMMAS.has(fix.term);
+      const unknown = content && !isKnownForms([fix.term, surface, katakanaToHiragana(fix.term)], knownSet, exclude);
+      if (unknown) unknownLemmas.add(fix.term);
+      tokens.push({
+        surface,
+        base: fix.term,
+        reading: run.map((x) => (x.t.reading && x.t.reading !== '*' ? katakanaToHiragana(x.t.reading) : katakanaToHiragana(x.surface))).join(''),
+        pos: fix.type ? typeToPos(fix.type) : (/い$/.test(fix.term) && fix.term !== surface ? '形容詞' : '名詞'),
+        posDetail: '',
+        start: span.start + run[0].local,
+        end: span.start + run[run.length - 1].local + run[run.length - 1].surface.length,
+        isContent: content,
+        isUnknown: unknown,
+        isProper: false,
+        isPhrase: false,
+        clickable: true,
+        isTarget: false,
+      });
+      i = fix.end + 1;
       continue;
     }
     const { t, surface, local } = items[i];
