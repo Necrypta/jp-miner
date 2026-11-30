@@ -155,11 +155,25 @@
         <span>AnkiConnect URL</span>
         <input type="url" id="set-anki-url" placeholder="http://127.0.0.1:8765" inputmode="url" spellcheck="false">
       </label>
+      <label class="field">
+        <span>API key (only if set in AnkiConnect's config)</span>
+        <input type="password" id="set-anki-key" autocomplete="off" spellcheck="false" placeholder="(none)">
+      </label>
       <div class="btn-row">
         <button type="button" id="anki-test" class="btn">Connect / Refresh</button>
         <button type="button" id="anki-sync" class="btn">Sync known words</button>
       </div>
       <p id="anki-status" class="muted small">Not connected.</p>
+      <details class="help-box">
+        <summary>Can't connect?</summary>
+        <ol>
+          <li>Keep Anki open and click <strong>Connect / Refresh</strong>. Anki asks whether to allow this site — click <strong>Yes</strong>.</li>
+          <li>Or add this site in Anki: <em>Tools → Add-ons → AnkiConnect → Config</em>, put the line below into <code>webCorsOriginList</code>, then restart Anki.</li>
+        </ol>
+        <pre id="anki-cors-snippet" class="snippet"></pre>
+        <button type="button" id="anki-copy-origin" class="btn btn-ghost">Copy</button>
+        <p class="muted small">Still failing? Allow any permission prompt in the address bar, and turn off blockers for this site (uBlock Origin's "Block Outsider Intrusion into LAN" list, Brave Shields).</p>
+      </details>
       <label class="field">
         <span>Target Export Deck</span>
         <select id="set-deck"></select>

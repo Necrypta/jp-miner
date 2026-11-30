@@ -2,7 +2,7 @@
 // Hybrid dictionary: offline IndexedDB (Yomitan term banks / JMdict JSON) with an
 // online Jisho fallback, plus the floating lookup popup with mining actions.
 
-import { katakanaToHiragana, hiraganaToKatakana } from './tokenizer.js';
+import { katakanaToHiragana, hiraganaToKatakana, setPhrases } from './tokenizer.js';
 import { addMinedNote, queueCsv, capReached } from './anki.js';
 import { listZipEntries, readZipEntryText } from './zip.js';
 
@@ -22,7 +22,7 @@ const ui = {};
 const popupState = {
   entries: [],
   entryIdx: 0,
-  sense: 0,
+  selected: new Set([0]),
   query: null,
   anchor: null,
   requestId: 0,
@@ -112,6 +112,51 @@ export async function clearDictionary() {
   localCount = 0;
   lookupCache.clear();
   await refreshDictStatus();
+  await refreshPhrases();
+}
+
+/* ------------------------------------------------------------------------ */
+/* Phrases                                                                   */
+/* ------------------------------------------------------------------------ */
+
+const CUSTOM_PHRASES_KEY = 'jpminer.customPhrases';
+
+export function getCustomPhrases() {
+  try {
+    const list = JSON.parse(localStorage.getItem(CUSTOM_PHRASES_KEY) || '[]');
+    return Array.isArray(list) ? list.filter((p) => typeof p === 'string') : [];
+  } catch {
+    return [];
+  }
+}
+
+function saveCustomPhrases(list) {
+  try { localStorage.setItem(CUSTOM_PHRASES_KEY, JSON.stringify([...new Set(list)])); } catch { /* quota */ }
+}
+
+export function isCustomPhrase(text) {
+  return getCustomPhrases().includes(text);
+}
+
+export async function addCustomPhrase(text) {
+  const t = String(text || '').replace(/\s+/g, '');
+  if (t.length < 2) throw new Error('Select at least two characters to save a phrase.');
+  saveCustomPhrases([...getCustomPhrases(), t]);
+  await refreshPhrases();
+  return t;
+}
+
+export async function removeCustomPhrase(text) {
+  saveCustomPhrases(getCustomPhrases().filter((p) => p !== text));
+  await refreshPhrases();
+}
+
+/** Push dictionary expressions + custom phrases to the tokenizer and re-annotate. */
+async function refreshPhrases() {
+  let fromDict = [];
+  try { fromDict = (await getMeta('phrases')) || []; } catch { /* no IndexedDB */ }
+  setPhrases([...fromDict, ...getCustomPhrases()]);
+  app.emit('known-changed');
 }
 
 /* ------------------------------------------------------------------------ */
@@ -121,7 +166,7 @@ export async function clearDictionary() {
 const SKIP_SC_CONTENT = new Set([
   'example-sentence', 'example-sentence-a', 'example-sentence-b', 'attribution', 'backlink', 'forms',
   'xref', 'xref-content', 'xref-glossary', 'antonym', 'antonym-content', 'references', 'extra-info',
-  'misc-info', 'field-info', 'dialect-info', 'sense-note', 'lang-source', 'lang-source-wasei',
+  'field-info', 'dialect-info', 'sense-note', 'lang-source', 'lang-source-wasei',
 ]);
 const BLOCK_TAGS = new Set(['div', 'li', 'ol', 'ul', 'p', 'tr', 'table', 'details', 'summary', 'th', 'td']);
 
@@ -146,7 +191,7 @@ function structuredToText(node, posOut) {
   if (tag === 'br') return '\n';
   const dc = dataContent(node);
   if (dc && SKIP_SC_CONTENT.has(dc)) return '';
-  if (dc === 'part-of-speech-info') {
+  if (dc === 'part-of-speech-info' || dc === 'misc-info') {
     const label = posLabel(node);
     if (posOut && label) posOut.push(label);
     return '';
@@ -173,7 +218,7 @@ function structuredToSenses(content) {
     if (typeof node !== 'object') return;
     const dc = dataContent(node);
     if (dc && SKIP_SC_CONTENT.has(dc)) return;
-    if (dc === 'part-of-speech-info') {
+    if (dc === 'part-of-speech-info' || dc === 'misc-info') {
       const label = posLabel(node);
       if (label) (sense ? sense.pos : groupPos).push(label);
       return;
@@ -230,24 +275,26 @@ function parseYomitanTermBank(rows, source) {
   const out = [];
   for (const e of rows) {
     if (!Array.isArray(e) || typeof e[0] !== 'string') continue;
-    const [term, reading, defTags, rules, score, glossary] = e;
+    const [term, reading, defTags, rules, score, glossary, , termTags] = e;
     const senses = glossaryToSenses(glossary);
     if (!senses.length) continue;
     const entryPos = [...new Set([...splitTags(defTags), ...splitTags(rules)])];
     for (const sense of senses) if (!sense.pos.length) sense.pos = entryPos;
-    out.push({ term, reading: reading || term, senses, score: Number(score) || 0, source });
+    const tags = [...new Set([...splitTags(defTags), ...splitTags(termTags)])];
+    out.push({ term, reading: reading || term, senses, tags, score: Number(score) || 0, source });
   }
   return out;
 }
 
 function parseJmdictSimplified(words, tagMap, source) {
   const out = [];
-  const tagLabel = (t) => (tagMap && tagMap[t]) ? t : t;
+  const tagLabel = (t) => t;
   for (const w of words) {
     const kanji = (w.kanji || []).map((k) => ({ text: k.text, common: !!k.common }));
     const kana = (w.kana || []).map((k) => ({ text: k.text, common: !!k.common, applies: k.appliesToKanji || ['*'] }));
     const senses = (w.sense || []).map((s) => ({
       pos: (s.partOfSpeech || []).map(tagLabel),
+      misc: s.misc || [],
       glosses: (s.gloss || []).filter((g) => !g.lang || g.lang === 'eng').map((g) => g.text).filter(Boolean),
       appliesToKanji: s.appliesToKanji || ['*'],
       appliesToKana: s.appliesToKana || ['*'],
@@ -255,22 +302,23 @@ function parseJmdictSimplified(words, tagMap, source) {
     if (!senses.length) continue;
     const common = kanji.some((k) => k.common) || kana.some((k) => k.common);
     const strip = (s) => ({ pos: s.pos, glosses: s.glosses });
+    const tags = [...new Set(senses.flatMap((s) => [...s.pos, ...s.misc]))];
     if (kanji.length) {
       for (const k of kanji) {
         const r = kana.find((x) => x.applies.includes('*') || x.applies.includes(k.text)) || kana[0];
         const reading = r ? r.text : k.text;
         const sense = senses.filter((s) => (s.appliesToKanji.includes('*') || s.appliesToKanji.includes(k.text))).map(strip);
-        if (sense.length) out.push({ term: k.text, reading, senses: sense, score: common ? 100 : 0, source });
+        if (sense.length) out.push({ term: k.text, reading, senses: sense, tags, score: common ? 100 : 0, source });
       }
       // Kana spellings that apply to no kanji (e.g. search-only forms) get their own record.
       for (const r of kana.filter((x) => Array.isArray(x.applies) && x.applies.length === 0)) {
         const sense = senses.filter((s) => s.appliesToKana.includes('*') || s.appliesToKana.includes(r.text)).map(strip);
-        if (sense.length) out.push({ term: r.text, reading: r.text, senses: sense, score: r.common ? 100 : 0, source });
+        if (sense.length) out.push({ term: r.text, reading: r.text, senses: sense, tags, score: r.common ? 100 : 0, source });
       }
     } else {
       for (const r of kana) {
         const sense = senses.filter((s) => s.appliesToKana.includes('*') || s.appliesToKana.includes(r.text)).map(strip);
-        if (sense.length) out.push({ term: r.text, reading: r.text, senses: sense, score: r.common ? 100 : 0, source });
+        if (sense.length) out.push({ term: r.text, reading: r.text, senses: sense, tags, score: r.common ? 100 : 0, source });
       }
     }
   }
@@ -291,6 +339,21 @@ function parseGenericArray(items, source) {
     let pos = o.pos || o.partOfSpeech || o.parts_of_speech || [];
     if (!Array.isArray(pos)) pos = String(pos).split(/[\s,]+/).filter(Boolean);
     out.push({ term, reading: String(reading), senses: [{ pos, glosses }], score: Number(o.score) || 0, source });
+  }
+  return out;
+}
+
+// Tags/labels marking multi-word expressions, idioms and proverbs in JMdict-based
+// dictionaries (Yomitan tags, Jitendex labels, jmdict-simplified codes).
+const PHRASE_TAG_RE = /^(exp\b|expressions?\b|id$|idiom|proverb|yoji|saying|phrase)/i;
+
+/** Terms of the parsed records that are expressions/idioms/proverbs (≥ 3 chars). */
+export function collectPhrases(records) {
+  const out = new Set();
+  for (const r of records) {
+    if (!r.term || r.term.length < 3) continue;
+    const labels = [...(r.tags || []), ...r.senses.flatMap((s) => s.pos || [])];
+    if (labels.some((l) => PHRASE_TAG_RE.test(String(l).trim()))) out.add(r.term);
   }
   return out;
 }
@@ -323,7 +386,10 @@ export function parseDictionaryJson(data, source) {
   return { kind: 'unknown', records: [] };
 }
 
+let importPhrases = new Set();
+
 async function storeRecords(records, label, done, total) {
+  for (const phrase of collectPhrases(records)) importPhrases.add(phrase);
   for (let i = 0; i < records.length; i += WRITE_BATCH) {
     await putBatch(records.slice(i, i + WRITE_BATCH));
     setDictStatus(`Importing ${label}: ${Math.min(i + WRITE_BATCH, records.length).toLocaleString()} / ${records.length.toLocaleString()} entries…`);
@@ -384,6 +450,7 @@ export async function loadDictionaryFiles(files) {
   let added = 0;
   const skipped = [];
   const loaded = (await getMeta('files')) || [];
+  importPhrases = new Set();
   setDictBusy(true);
   try {
     for (let fi = 0; fi < list.length; fi++) {
@@ -408,10 +475,16 @@ export async function loadDictionaryFiles(files) {
       }
       await setMeta('files', loaded);
     }
+    if (importPhrases.size) {
+      const existing = (await getMeta('phrases')) || [];
+      await setMeta('phrases', [...new Set([...existing, ...importPhrases])]);
+    }
   } finally {
+    importPhrases = new Set();
     setDictBusy(false);
     lookupCache.clear();
     await refreshDictStatus();
+    await refreshPhrases();
   }
   if (skipped.length) app.toast(`Imported ${added.toLocaleString()} entries. Skipped: ${skipped.join('; ')}`, added ? '' : 'error');
   else app.toast(`Imported ${added.toLocaleString()} dictionary entries.`, 'success');
@@ -553,14 +626,35 @@ async function jishoLookup(word) {
  * Look up a word: local IndexedDB first, then the online fallback.
  * @returns {Promise<{entries:Array<object>, source:string, error?:string}>}
  */
-export async function lookup({ base, surface, reading }) {
+const LONGEST_MATCH_CHARS = 25;
+
+/**
+ * Nazeka-style longest match: the longest dictionary term that the text
+ * starting at the hovered word begins with, if longer than the word itself
+ * (e.g. clicking 過ぎ in 過ぎたるは猶及ばざるが如し finds the whole proverb).
+ */
+async function longestMatch(following, minLength) {
+  if (!localCount || !following) return [];
+  const text = following.slice(0, LONGEST_MATCH_CHARS);
+  for (let len = text.length; len > minLength; len--) {
+    const candidate = text.slice(0, len);
+    const recs = await getByIndex('term', candidate);
+    if (recs.length) return mergeEntries(recs, 'local').map((e) => ({ ...e, matched: candidate }));
+  }
+  return [];
+}
+
+export async function lookup({ base, surface, reading, following }) {
   const candidates = [...new Set([base, surface, reading, reading && hiraganaToKatakana(reading), base && katakanaToHiragana(base)].filter(Boolean))];
-  const key = candidates.join('|');
+  const key = `${candidates.join('|')}#${following ? following.slice(0, LONGEST_MATCH_CHARS) : ''}`;
   if (lookupCache.has(key)) return lookupCache.get(key);
   let result = { entries: [], source: '' };
   try {
+    const longer = await longestMatch(following, (surface || base || '').length);
     const local = await localLookup(candidates);
-    if (local.length) result = { entries: local, source: 'Local dictionary' };
+    const seen = new Set(longer.map((e) => `${e.term}|${e.reading}`));
+    const entries = [...longer, ...local.filter((e) => !seen.has(`${e.term}|${e.reading}`))];
+    if (entries.length) result = { entries, source: 'Local dictionary' };
   } catch (err) {
     console.warn('Local lookup failed', err);
   }
@@ -601,10 +695,18 @@ function escapeHtml(s) {
   return String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 }
 
-/** HTML for the definition field (reading + selected sense(s)). */
-export function buildDefinitionHtml(entry, senseSel) {
+/** Normalise a sense selection (Set of indices, array, 'all' or a single index) to sorted indices. */
+function selectedIndices(entry, selection) {
+  if (!entry) return [];
+  if (selection === 'all') return entry.senses.map((_, i) => i);
+  const set = selection instanceof Set ? selection : new Set([].concat(selection ?? 0));
+  return entry.senses.map((_, i) => i).filter((i) => set.has(i));
+}
+
+/** HTML for the definition field: reading + the selected senses, in dictionary order. */
+export function buildDefinitionHtml(entry, selection) {
   if (!entry) return '';
-  const senses = senseSel === 'all' ? entry.senses : [entry.senses[senseSel] || entry.senses[0]].filter(Boolean);
+  const senses = selectedIndices(entry, selection).map((i) => entry.senses[i]);
   const body = senses.map((s, i) => {
     const num = senses.length > 1 ? `${i + 1}. ` : '';
     const pos = s.pos && s.pos.length ? `<i>(${escapeHtml(s.pos.join(', '))})</i> ` : '';
@@ -624,16 +726,23 @@ export function buildSentenceHtml(sentence, surface) {
   return `${esc.slice(0, idx)}<b>${target}</b>${esc.slice(idx + target.length)}`;
 }
 
+/** Text to bold in the sentence: the whole matched phrase for longest-match entries. */
+function highlightText() {
+  const q = popupState.query;
+  const entry = popupState.entries[popupState.entryIdx];
+  return (entry && entry.matched) || q.surface;
+}
+
 function currentPayload() {
   const q = popupState.query;
   const entry = popupState.entries[popupState.entryIdx];
   const word = entry ? entry.term : (q.base || q.surface);
   return {
     word,
-    base: q.base,
+    base: entry && entry.matched ? entry.term : q.base,
     reading: entry ? entry.reading : (q.reading || ''),
-    definition: buildDefinitionHtml(entry, popupState.sense),
-    sentence: buildSentenceHtml(q.sentence, q.surface),
+    definition: buildDefinitionHtml(entry, popupState.selected),
+    sentence: buildSentenceHtml(q.sentence, highlightText()),
   };
 }
 
@@ -643,6 +752,91 @@ function renderSentence(sentence, surface) {
   if (idx < 0) { box.textContent = sentence; return box; }
   box.append(sentence.slice(0, idx), el('b', { text: surface }), sentence.slice(idx + surface.length));
   return box;
+}
+
+function selectEntry(i) {
+  popupState.entryIdx = i;
+  popupState.selected = new Set([0]);
+}
+
+/** Checkbox list of senses; any combination can be selected. */
+function renderSenses(entry, onSelectionChange) {
+  const list = el('ul', { class: 'dp-senses' });
+  const boxes = [];
+  let allBox = null;
+  const sync = () => {
+    const n = popupState.selected.size;
+    if (allBox) {
+      allBox.checked = n === entry.senses.length;
+      allBox.indeterminate = n > 0 && n < entry.senses.length;
+    }
+    onSelectionChange(n);
+  };
+  if (entry.senses.length > 1) {
+    allBox = el('input', {
+      type: 'checkbox',
+      onchange: () => {
+        popupState.selected = allBox.checked ? new Set(entry.senses.map((_, i) => i)) : new Set();
+        boxes.forEach((b, i) => { b.checked = popupState.selected.has(i); });
+        sync();
+      },
+    });
+    list.appendChild(el('li', {}, el('label', { class: 'dp-sense dp-sense-all' }, [allBox, el('span', { text: 'All senses' })])));
+  }
+  entry.senses.forEach((s, i) => {
+    const box = el('input', {
+      type: 'checkbox',
+      checked: popupState.selected.has(i),
+      onchange: () => {
+        if (box.checked) popupState.selected.add(i);
+        else popupState.selected.delete(i);
+        sync();
+      },
+    });
+    boxes.push(box);
+    list.appendChild(el('li', {}, el('label', { class: 'dp-sense' }, [
+      box,
+      el('span', {}, [
+        entry.senses.length > 1 ? `${i + 1}. ` : '',
+        s.pos && s.pos.length ? el('span', { class: 'dp-pos' }, s.pos.slice(0, 4).map((t) => el('span', { class: 'tag', text: t }))) : null,
+        s.glosses.join('; '),
+      ]),
+    ])));
+  });
+  return { list, sync };
+}
+
+function renderPhraseButton(q) {
+  const text = q.base || q.surface;
+  if (isCustomPhrase(text)) {
+    return el('button', {
+      type: 'button',
+      class: 'btn btn-ghost dp-phrase-btn',
+      text: 'Remove phrase',
+      title: 'Stop treating this text as one phrase',
+      onclick: async () => {
+        await removeCustomPhrase(text);
+        app.toast(`「${text}」 is no longer treated as a phrase.`);
+        hidePopup();
+      },
+    });
+  }
+  if (!q.selection) return null;
+  return el('button', {
+    type: 'button',
+    class: 'btn btn-ghost dp-phrase-btn',
+    text: 'Save as phrase',
+    title: 'Treat this text as one word from now on (underlined, looked up and mined as a unit)',
+    onclick: async () => {
+      try {
+        const saved = await addCustomPhrase(text);
+        app.toast(`Saved 「${saved}」 as a phrase.`, 'success');
+        hidePopup();
+      } catch (err) {
+        app.toast(err.message, 'error');
+      }
+    },
+  });
 }
 
 function renderPopup() {
@@ -666,6 +860,7 @@ function renderPopup() {
     el('button', { type: 'button', class: 'icon-btn dp-close', title: 'Close', 'aria-label': 'Close', text: '✕', onclick: hidePopup }),
   ]));
 
+  let senses = null;
   if (popupState.loading) {
     p.appendChild(el('div', { class: 'dp-msg', text: 'Looking up…' }));
   } else if (!entry) {
@@ -674,34 +869,23 @@ function renderPopup() {
     if (popupState.entries.length > 1) {
       p.appendChild(el('div', { class: 'dp-entries' }, popupState.entries.map((e, i) => el('button', {
         type: 'button',
-        class: 'btn dp-entry-btn',
+        class: e.matched ? 'btn dp-entry-btn dp-entry-phrase' : 'btn dp-entry-btn',
         'aria-pressed': String(i === popupState.entryIdx),
+        title: e.matched ? 'Longer match starting at this word' : '',
         text: e.reading && e.reading !== e.term ? `${e.term}【${e.reading}】` : e.term,
-        onclick: () => { popupState.entryIdx = i; popupState.sense = 0; renderPopup(); },
+        onclick: () => { selectEntry(i); renderPopup(); },
       }))));
     }
-    const list = el('ul', { class: 'dp-senses' });
-    const name = `dp-sense-${popupState.requestId}`;
-    if (entry.senses.length > 1) {
-      list.appendChild(el('li', {}, el('label', { class: 'dp-sense' }, [
-        el('input', { type: 'radio', name, value: 'all', checked: popupState.sense === 'all', onchange: () => { popupState.sense = 'all'; } }),
-        el('span', { text: 'All senses' }),
-      ])));
-    }
-    entry.senses.forEach((s, i) => {
-      list.appendChild(el('li', {}, el('label', { class: 'dp-sense' }, [
-        el('input', { type: 'radio', name, value: String(i), checked: popupState.sense === i, onchange: () => { popupState.sense = i; } }),
-        el('span', {}, [
-          entry.senses.length > 1 ? `${i + 1}. ` : '',
-          s.pos && s.pos.length ? el('span', { class: 'dp-pos' }, s.pos.slice(0, 4).map((t) => el('span', { class: 'tag', text: t }))) : null,
-          s.glosses.join('; '),
-        ]),
-      ])));
+    senses = renderSenses(entry, (count) => {
+      const none = count === 0;
+      sendBtn.disabled = none;
+      csvBtn.disabled = none;
+      hint.hidden = !none;
     });
-    p.appendChild(list);
+    p.appendChild(senses.list);
   }
 
-  if (q.sentence) p.appendChild(renderSentence(q.sentence, q.surface));
+  if (q.sentence) p.appendChild(renderSentence(q.sentence, highlightText()));
 
   const reached = capReached();
   const sendBtn = el('button', {
@@ -741,7 +925,12 @@ function renderPopup() {
       }
     },
   });
+  const hint = el('p', { class: 'dp-hint', text: 'Select at least one definition.', hidden: true });
+  p.appendChild(hint);
   p.appendChild(el('div', { class: 'dp-actions' }, [sendBtn, csvBtn]));
+  const phraseBtn = popupState.loading ? null : renderPhraseButton(q);
+  if (phraseBtn) p.appendChild(el('div', { class: 'dp-extra' }, phraseBtn));
+  if (senses) senses.sync();
   positionPopup();
 }
 
@@ -777,10 +966,20 @@ function positionPopup() {
  * @param {{base:string, surface:string, reading?:string, sentence?:string}} query
  * @param {Element} [anchor]
  */
-export async function showPopup(query, anchor) {
+export async function showPopup(query, anchor, rect) {
   const reqId = ++popupState.requestId;
   if (popupState.anchor && popupState.anchor !== anchor) popupState.anchor.classList.remove('tok-active');
-  Object.assign(popupState, { query, anchor: anchor || null, rect: anchor ? anchor.getBoundingClientRect() : null, entries: [], entryIdx: 0, sense: 0, loading: true, error: '', source: '' });
+  Object.assign(popupState, {
+    query,
+    anchor: anchor || null,
+    rect: anchor ? anchor.getBoundingClientRect() : (rect || null),
+    entries: [],
+    entryIdx: 0,
+    selected: new Set([0]),
+    loading: true,
+    error: '',
+    source: '',
+  });
   if (anchor) anchor.classList.add('tok-active');
   ui.popup.hidden = false;
   renderPopup();
@@ -803,12 +1002,59 @@ export function isPopupOpen() {
 }
 
 function tokenQuery(tok) {
+  const sentence = tok.dataset.sentence || tok.closest('[data-sentence]')?.dataset.sentence || '';
+  const surface = tok.dataset.surface || tok.textContent;
+  let offset = Number(tok.dataset.offset);
+  if (!Number.isFinite(offset) || sentence.slice(offset, offset + surface.length) !== surface) offset = sentence.indexOf(surface);
   return {
     base: tok.dataset.base || tok.textContent,
-    surface: tok.dataset.surface || tok.textContent,
+    surface,
     reading: tok.dataset.reading || '',
-    sentence: tok.dataset.sentence || tok.closest('[data-sentence]')?.dataset.sentence || '',
+    sentence,
+    // Text from this word to the end of the sentence, for longest-match lookups.
+    // Phrase tokens are already whole phrases, so they skip it.
+    following: tok.classList.contains('tok-phrase') || offset < 0 ? '' : sentence.slice(offset),
   };
+}
+
+/* ---- Selection lookups: select any text to look it up / save it as a phrase ---- */
+
+const SELECTION_MIN = 2;
+const SELECTION_MAX = 40;
+let lastPointerType = 'mouse';
+let selectionTimer = null;
+
+function containerOf(node) {
+  const elNode = node && (node.nodeType === Node.ELEMENT_NODE ? node : node.parentElement);
+  if (!elNode) return null;
+  for (const c of lookupContainers) if (c.contains(elNode)) return c;
+  return null;
+}
+
+/** Sentence around the selection (from the nearest annotated element). */
+function sentenceForRange(range, text) {
+  const pick = (node) => {
+    const elNode = node && (node.nodeType === Node.ELEMENT_NODE ? node : node.parentElement);
+    return elNode ? (elNode.closest('[data-sentence]')?.dataset.sentence || '') : '';
+  };
+  const candidates = [pick(range.startContainer), pick(range.endContainer)];
+  const ancestor = range.commonAncestorContainer;
+  const ancEl = ancestor.nodeType === Node.ELEMENT_NODE ? ancestor : ancestor.parentElement;
+  if (ancEl) ancEl.querySelectorAll('[data-sentence]').forEach((n) => candidates.push(n.dataset.sentence));
+  return candidates.find((c) => c && c.includes(text)) || candidates.find(Boolean) || text;
+}
+
+function lookupSelection() {
+  const sel = window.getSelection();
+  if (!sel || sel.isCollapsed || !sel.rangeCount) return;
+  const range = sel.getRangeAt(0);
+  if (!containerOf(range.commonAncestorContainer)) return;
+  const text = sel.toString().replace(/\s+/g, '');
+  if (text.length < SELECTION_MIN || text.length > SELECTION_MAX) return;
+  if (!/[\u3040-\u30ff\u3400-\u9fff々〆ヵヶ]/.test(text)) return;
+  if (isPopupOpen() && popupState.query && popupState.query.selection && popupState.query.base === text) return;
+  const rect = range.getBoundingClientRect();
+  showPopup({ base: text, surface: text, reading: '', sentence: sentenceForRange(range, text), following: '', selection: true }, null, rect);
 }
 
 /**
@@ -826,6 +1072,12 @@ export function attachLookup(container) {
     showPopup(tokenQuery(tok), tok);
   });
   lookupContainers.add(container);
+  // Mouse: look up a selection when the drag ends. Touch selections are
+  // handled via selectionchange (handles can be dragged after pointerup).
+  container.addEventListener('pointerup', (e) => {
+    lastPointerType = e.pointerType || 'mouse';
+    if (lastPointerType === 'mouse') setTimeout(lookupSelection, 10);
+  });
   container.addEventListener('mousemove', (e) => {
     if (!e.shiftKey || !app.settings.shiftHover || !hover.isMouse) return;
     const tok = e.target.closest('.tok');
@@ -891,6 +1143,12 @@ function initShiftLookup() {
     showPopup(tokenQuery(tok), tok);
   });
   document.addEventListener('keyup', (e) => { if (e.key === 'Shift') cancelHoverTimer(); });
+  document.addEventListener('pointerdown', (e) => { lastPointerType = e.pointerType || 'mouse'; }, { passive: true, capture: true });
+  document.addEventListener('selectionchange', () => {
+    if (lastPointerType === 'mouse') return;
+    clearTimeout(selectionTimer);
+    selectionTimer = setTimeout(lookupSelection, 600);
+  });
   window.addEventListener('blur', cancelHoverTimer);
 }
 
@@ -977,4 +1235,5 @@ export function initDictionary(appCtx) {
   app.on('cap-changed', () => { if (isPopupOpen() && !popupState.loading) renderPopup(); });
 
   refreshDictStatus();
+  refreshPhrases();
 }

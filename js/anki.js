@@ -27,34 +27,104 @@ const ui = {};
 /* Low level                                                                 */
 /* ------------------------------------------------------------------------ */
 
+function ankiUrl() {
+  return (app?.settings.ankiUrl || 'http://127.0.0.1:8765').trim().replace(/\/+$/, '');
+}
+
+function siteOrigin() {
+  return window.location.origin;
+}
+
+/**
+ * After a request fails at the network level, tell "Anki is running but refuses
+ * this site" (CORS) apart from "nothing reachable / blocked by the browser".
+ * A no-cors request succeeds whenever the server answers at all.
+ */
+async function diagnoseFailure(url) {
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), 3000);
+  try {
+    await fetch(url, { mode: 'no-cors', signal: ctrl.signal, cache: 'no-store' });
+    return 'refused';
+  } catch {
+    return 'unreachable';
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+function ankiError(message, kind) {
+  return Object.assign(new Error(message), { kind });
+}
+
 /**
  * Call an AnkiConnect action. The body is sent as text/plain so the request
  * is a CORS "simple request" (AnkiConnect parses the raw body as JSON).
  */
 export async function invoke(action, params = {}, timeoutMs = 8000) {
-  const url = (app?.settings.ankiUrl || 'http://127.0.0.1:8765').trim().replace(/\/+$/, '');
+  const url = ankiUrl();
   const ctrl = new AbortController();
   const timer = setTimeout(() => ctrl.abort(), timeoutMs);
+  const body = { action, version: 6, params };
+  if (app?.settings.ankiKey) body.key = app.settings.ankiKey;
   let res;
   try {
-    res = await fetch(url, {
-      method: 'POST',
-      body: JSON.stringify({ action, version: 6, params }),
-      signal: ctrl.signal,
-    });
+    res = await fetch(url, { method: 'POST', body: JSON.stringify(body), signal: ctrl.signal });
   } catch (err) {
-    const reason = err.name === 'AbortError' ? 'timed out' : 'not reachable';
-    throw new Error(`AnkiConnect ${reason} at ${url} (is Anki open and CORS configured?)`);
-  } finally {
     clearTimeout(timer);
+    if (err.name === 'AbortError') throw ankiError(`AnkiConnect at ${url} did not answer in time.`, 'timeout');
+    if ((await diagnoseFailure(url)) === 'refused') {
+      throw ankiError(`Anki is running, but AnkiConnect is refusing this site (${siteOrigin()}). `
+        + 'Click "Connect / Refresh" and answer the permission dialog in Anki, '
+        + `or add "${siteOrigin()}" to webCorsOriginList in AnkiConnect's config.`, 'refused');
+    }
+    throw ankiError(`Can't reach AnkiConnect at ${url}. Make sure Anki is open. If it is, the browser or an extension `
+      + 'is blocking this site from reaching your computer: check for a permission prompt in the address bar, '
+      + 'uBlock Origin\'s "Block Outsider Intrusion into LAN" filter list, or Brave Shields.', 'unreachable');
   }
-  if (!res.ok) throw new Error(`AnkiConnect HTTP ${res.status}`);
+  clearTimeout(timer);
+  if (res.status === 403) throw ankiError(`AnkiConnect refused this site (${siteOrigin()}). Click "Connect / Refresh" to request access.`, 'refused');
+  if (!res.ok) throw ankiError(`AnkiConnect HTTP ${res.status}`, 'http');
   const json = await res.json();
   if (json && typeof json === 'object' && 'error' in json) {
-    if (json.error) throw new Error(`AnkiConnect: ${json.error}`);
+    if (json.error) {
+      if (/api ?key/i.test(json.error)) {
+        throw ankiError('AnkiConnect requires an API key. Enter it under Settings → AnkiConnect → API key.', 'apikey');
+      }
+      throw ankiError(`AnkiConnect: ${json.error}`, 'api');
+    }
     return json.result;
   }
   return json;
+}
+
+/**
+ * Ask Anki to trust this site. Anki shows a "A website wants to access Anki"
+ * dialog (only for untrusted origins) and adds the site to webCorsOriginList
+ * when the user clicks Yes. This is the one action AnkiConnect answers for any origin.
+ */
+async function requestPermission() {
+  setStatus('Anki is asking whether to allow this site — answer the dialog in the Anki window.');
+  let result;
+  try {
+    result = await invoke('requestPermission', {}, 120000);
+  } catch (err) {
+    // Older AnkiConnect versions don't have requestPermission (and answer it
+    // without CORS headers for untrusted sites, which looks like a refusal).
+    if (err.kind === 'api' || err.kind === 'refused') {
+      throw ankiError(`Your AnkiConnect version can't ask for permission. Add "${siteOrigin()}" to webCorsOriginList `
+        + "in AnkiConnect's config (Tools → Add-ons → AnkiConnect → Config) and restart Anki, or update AnkiConnect.", 'refused');
+    }
+    throw err;
+  }
+  if (!result || result.permission !== 'granted') {
+    throw ankiError(`Anki denied access for ${siteOrigin()}. If you ticked "Ignore further requests", remove the site from `
+      + "ignoreOriginList in AnkiConnect's config (Tools → Add-ons → AnkiConnect → Config), then click Connect / Refresh again.", 'denied');
+  }
+  if (result.requireApikey && !app.settings.ankiKey) {
+    throw ankiError('Access granted, but AnkiConnect requires an API key. Enter it under Settings → AnkiConnect → API key.', 'apikey');
+  }
+  return result;
 }
 
 function quote(value) {
@@ -305,7 +375,17 @@ export async function populateSelectors() {
 export async function connect({ sync = true, quiet = false } = {}) {
   try {
     setStatus('Connecting…');
-    const version = await invoke('version', {}, 4000);
+    let version;
+    try {
+      version = await invoke('version', {}, 4000);
+    } catch (err) {
+      if (err.kind !== 'refused') throw err;
+      // The site isn't trusted yet. Only pop up Anki's permission dialog when the
+      // user asked to connect, not on every page load.
+      if (quiet) throw err;
+      await requestPermission();
+      version = await invoke('version', {}, 4000);
+    }
     connected = true;
     setStatus(`Connected (AnkiConnect v${version}).`);
     await populateSelectors();
@@ -517,6 +597,9 @@ export function initAnki(appCtx) {
     fieldSent: $('set-field-sent'),
     cap: $('set-daily-cap'),
     knownCount: $('known-count'),
+    key: $('set-anki-key'),
+    corsSnippet: $('anki-cors-snippet'),
+    copyOrigin: $('anki-copy-origin'),
   });
   const s = app.settings;
 
@@ -536,6 +619,28 @@ export function initAnki(appCtx) {
   fillSelect(ui.fieldSent, s.fieldSent ? [s.fieldSent] : [], s.fieldSent, '(none)');
   rebuildKnown();
   updateBadge();
+
+  ui.key.value = s.ankiKey || '';
+  ui.key.addEventListener('change', () => {
+    s.ankiKey = ui.key.value.trim();
+    app.saveSettings();
+    connect();
+  });
+  const snippet = `"${siteOrigin()}",`;
+  ui.corsSnippet.textContent = snippet;
+  ui.copyOrigin.addEventListener('click', async () => {
+    try {
+      await navigator.clipboard.writeText(snippet);
+      app.toast('Copied. Paste it inside webCorsOriginList in AnkiConnect\'s config.', 'success');
+    } catch {
+      const range = document.createRange();
+      range.selectNodeContents(ui.corsSnippet);
+      const sel = window.getSelection();
+      sel.removeAllRanges();
+      sel.addRange(range);
+      app.toast('Press Ctrl+C to copy the selected line.');
+    }
+  });
 
   ui.url.addEventListener('change', () => {
     s.ankiUrl = ui.url.value.trim() || 'http://127.0.0.1:8765';

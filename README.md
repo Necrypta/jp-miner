@@ -5,7 +5,8 @@ A no-build, static web app for mining Japanese words and sentences from visual n
 - **VN Reader**: texthooker log fed by Textractor (clipboard polling or WebSocket), manual paste, a regex cleaner, and sample lines for testing.
 - **PDF Ebook**: renders local PDFs with PDF.js and a tokenized, clickable text layer. A *Text view* option shows the page as reflowed text, which is easier to use on tablets and with vertical-text PDFs.
 - **Unknown words and 1T sentences**: kuromoji.js tokenizes and lemmatizes each line on the client. Nouns, verbs, adjectives and adverbs are checked against your known words; particles, punctuation and proper nouns (`固有名詞`: names and places) are skipped. Unknown words are underlined. A sentence with exactly one unknown word (**1T**) is highlighted, and that word is emphasized.
-- **Dictionary popup**: tap or click a word. On desktop you can also hover a word and press Shift, or hold Shift and move across words. Lookups use an offline IndexedDB dictionary first and fall back to Jisho online.
+- **Dictionary popup**: tap or click a word. On desktop you can also hover a word and press Shift, or hold Shift and move across words. Lookups use an offline IndexedDB dictionary first and fall back to Jisho online. Tick any number of definitions to put on the card.
+- **Phrases**: expressions, idioms and proverbs from your dictionary (e.g. 過ぎたるは猶及ばざるが如し) are treated as one word. Clicking a word also offers the longest dictionary entry starting there. Select any text to look it up, and use **Save as phrase** to make it one unit from then on.
 - **Mining**: *Send to Anki* goes through AnkiConnect with a duplicate check and fills your field mapping. *Queue CSV* adds the card to an offline queue that you download as a UTF-8 CSV for AnkiDroid or AnkiMobile.
 - **Daily cap**: a live `X / 20 mined today` badge based on `added:1`. You can change the cap, and the badge greys out once you reach it.
 - **Triage & Backlog**: edit or delete today's cards, and find suspended cards whose sentence is now 1T so you can unsuspend them in one click.
@@ -48,25 +49,25 @@ The first visit downloads the kuromoji dictionary (about 17 MB, from jsDelivr) i
 
 ## 2. AnkiConnect setup
 
-1. In Anki, open **Tools → Add-ons → Get Add-ons…** and install code `2055492159` (AnkiConnect).
-2. Open **Tools → Add-ons → AnkiConnect → Config** and allow the app's origin:
+1. In Anki, open **Tools → Add-ons → Get Add-ons…** and install code `2055492159` (AnkiConnect). Restart Anki.
+2. Keep Anki open. In JP Miner, open **Settings → AnkiConnect** and press **Connect / Refresh**. Anki shows *"A website wants to access to Anki"*: click **Yes**. AnkiConnect then adds the site to its `webCorsOriginList`, and you won't be asked again.
+
+   If you'd rather configure it by hand, or your AnkiConnect is too old to ask, open **Tools → Add-ons → AnkiConnect → Config** and add the site's origin. **Settings → AnkiConnect → Can't connect?** shows the exact line to copy. Then restart Anki:
 
 ```json
 {
     "apiKey": null,
-    "apiLogPath": null,
     "ignoreOriginList": [],
     "webBindAddress": "127.0.0.1",
     "webBindPort": 8765,
     "webCorsOriginList": [
         "http://localhost",
-        "http://localhost:8000",
         "https://<username>.github.io"
     ]
 }
 ```
 
-Replace `<username>` with your GitHub username. The origin is only scheme and host, with no repo path and no trailing slash. Restart Anki after you change the config.
+   The origin is only scheme and host, with no repo path and no trailing slash. If you clicked **No** with "Ignore further requests" ticked, remove the site from `ignoreOriginList`. If you set an `apiKey`, enter the same key in **Settings → AnkiConnect → API key**.
 
 3. In JP Miner, open **Settings → AnkiConnect** and press **Connect / Refresh**. Then choose:
    - **Target Export Deck**: where mined cards go. The daily counter and the triage view use it too.
@@ -83,10 +84,12 @@ Known words sync from Anki each time the app loads and are cached in `localStora
 - **Brave**: turn Shields off for the site. It blocks localhost requests.
 - **Safari**: Safari blocks HTTP requests from HTTPS pages, localhost included. Use the local server option (`http://localhost:8000`) on macOS, or use the CSV queue.
 
-To diagnose, open DevTools → Console and Network. Look at the request to `:8765`:
-- A CORS error means the origin is missing from `webCorsOriginList`.
-- `ERR_CONNECTION_REFUSED` means Anki isn't running.
-- A blocked mixed-content or local-network message means you need the browser permission above.
+- **Extensions**: uBlock Origin's *Block Outsider Intrusion into LAN* filter list blocks public sites from reaching `127.0.0.1`. Disable that list, or uBlock, for this site.
+
+The status line under **Connect / Refresh** tells the cases apart:
+- *"Anki is running, but AnkiConnect is refusing this site"*: the site isn't allowed yet. Click **Connect / Refresh** and answer Anki's dialog, or add the origin by hand.
+- *"Can't reach AnkiConnect"*: Anki isn't open, or the browser or an extension blocked the request (see above).
+- *"Anki denied access"*: remove the site from `ignoreOriginList`.
 
 ---
 
@@ -131,7 +134,14 @@ With no local match, the app queries `https://jisho.org/api/v1/search/words`. Ji
 
 ---
 
-## 5. Texthooker (VN mode)
+## 5. Phrases and definitions
+
+- **Dictionary phrases**: when you import a dictionary, entries tagged as expressions, idioms, proverbs or yojijukugo (`exp`, `id`, `proverb`, `yoji`) become phrases. Wherever such a phrase appears, its words are merged into one unit. The unit is underlined as one word, counted as one unknown for 1T, and looked up and mined whole. Conjugated endings still match (e.g. 如し in its dictionary form).
+- **Longest match**: clicking or hovering a word also searches your local dictionary for the longest entry starting at that word, like Nazeka does. Such entries come first in the popup's entry buttons (dashed border), and the whole match is bolded in the mined sentence.
+- **Your own phrases**: select text in the VN log, a PDF or the triage view (drag with the mouse, or long-press and drag the handles on a tablet). The popup looks up exactly that text and offers **Save as phrase**. Saved phrases are stored in this browser and merged like dictionary phrases. Click one later to get **Remove phrase**.
+- **Several definitions**: the popup lists every sense with a checkbox. The first is ticked; tick any others, or use **All senses**. The card gets the ticked senses in dictionary order, numbered.
+
+## 6. Texthooker (VN mode)
 
 - **Clipboard polling**: enable Textractor's *Copy to Clipboard* extension, then tick **Clipboard polling**. The app reads the clipboard every ~400 ms (adjustable) and adds new Japanese text.
   - Browsers only allow `navigator.clipboard.readText()` while the page is **focused**. Chrome and Edge ask for clipboard permission once. Firefox asks with a paste prompt on every read, so Chromium is recommended. If the game window has focus, lines are picked up once you switch back to the browser.
@@ -142,13 +152,13 @@ With no local match, the app queries `https://jisho.org/api/v1/search/words`. Ji
 
 ---
 
-## 6. PDF mode
+## 7. PDF mode
 
 Open a local `.pdf`. Pages render lazily, and the transparent text layer is tokenized so you can tap words. Tapping a word extracts the **full sentence**, even when it spans several PDF text runs or lines. **Text view** shows the extracted page text as reflowed, annotated text, which is better for small screens and vertical text. Scanned PDFs with no text layer need OCR first.
 
 ---
 
-## 7. Triage & Backlog
+## 8. Triage & Backlog
 
 - **Post-Session Cleanup**: fetches today's notes (`added:1`) in the target deck. You can edit the definition or sentence field (`updateNoteFields`) or delete a note (`deleteNotes`). If a save fails, close that note in Anki's Browse window and try again.
 - **Smart 1T Backlog Unsuspender**: loads the deck's suspended cards (`is:suspended`), tokenizes their sentence field against your current known words, and lists the ones whose sentence is now 1T. Cards whose only unknown word is their own target come first. **Unsuspend** (`unsuspend`) moves them into reviews.
@@ -156,7 +166,7 @@ Open a local `.pdf`. Pages render lazily, and the transparent text layer is toke
 
 ---
 
-## 8. Troubleshooting
+## 9. Troubleshooting
 
 | Symptom | Fix |
 |---|---|
@@ -164,7 +174,7 @@ Open a local `.pdf`. Pages render lazily, and the transparent text layer is toke
 | Browser says the page is slowing it down | Tokenization normally runs in a background Web Worker (`js/tokenizer-worker.js`), so the page stays responsive while the dictionary loads. Hover the *Tokenizer ready* pill: if it says *main thread*, workers are blocked (for example when opened from `file://`), so serve the app over HTTP. |
 | Nothing underlined | Known words not synced yet, or the Target Word Field mapping is wrong. Check *Known words* in Settings. |
 | Every word underlined | The Known Words Source deck is empty or the wrong field is mapped. |
-| Anki "not reachable" | Anki isn't open, the origin is missing from `webCorsOriginList`, or a browser permission is needed (see section 2). |
+| Anki "not reachable" / "refusing this site" | Click **Connect / Refresh** and answer Anki's permission dialog; otherwise see the status message and section 2. |
 | Duplicate error | The word is already in the target deck (AnkiConnect checks the note type's first field). |
 | Popup shows no entries | Load a local dictionary, or check the CORS proxy setting. |
 
