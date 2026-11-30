@@ -503,6 +503,22 @@ function matchDictionaryFix(items, i) {
   return null;
 }
 
+/**
+ * IPADIC sometimes tags a verb stem as a noun (咲き in 咲き散る). If the
+ * surface isn't a dictionary word itself but is the stem of one, return the verb.
+ */
+function stemVerbBase(t) {
+  const surface = t.surface_form;
+  if (!dictionaryTerms.size || t.pos !== '名詞' || dictionaryTerms.has(surface)) return '';
+  if (!HAS_KANJI_RE.test(surface) || !/[\u3041-\u3096]$/.test(surface)) return '';
+  for (const cand of deinflect(surface)) {
+    if (cand.rare || !cand.reasons.length || !/^v/.test(cand.type || '')) continue;
+    const term = termsToTry(cand).find((x) => dictionaryTerms.has(x));
+    if (term) return term;
+  }
+  return '';
+}
+
 function isKnownForms(forms, knownSet, exclude) {
   if (exclude && forms.some((f) => exclude.has(f))) return false;
   return forms.some((f) => knownSet.has(f));
@@ -575,14 +591,17 @@ function analyzeSpan(span, knownSet, exclude, noPhrases = false) {
     }
     const { t, surface, local } = items[i];
     const content = isContentWord(t);
-    const unknown = content && !isKnownToken(t, knownSet, exclude);
-    const base = lemma(t);
+    const verbBase = stemVerbBase(t);
+    const base = verbBase || lemma(t);
+    const unknown = content && (verbBase
+      ? !isKnownForms([verbBase, surface, katakanaToHiragana(verbBase)], knownSet, exclude)
+      : !isKnownToken(t, knownSet, exclude));
     if (unknown) unknownLemmas.add(base);
     tokens.push({
       surface,
       base,
       reading: t.reading && t.reading !== '*' ? katakanaToHiragana(t.reading) : '',
-      pos: t.pos,
+      pos: verbBase ? '動詞' : t.pos,
       posDetail: t.pos_detail_1,
       start: span.start + local,
       end: span.start + local + surface.length,

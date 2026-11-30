@@ -3,7 +3,7 @@
 // online Jisho fallback, plus the floating lookup popup with mining actions.
 
 import { katakanaToHiragana, hiraganaToKatakana, setPhrases, setDictionaryTerms, hasDictionaryTerm, analyzeSentenceAsync } from './tokenizer.js';
-import { deinflect, termsToTry } from './deinflect.js';
+import { deinflect, termsToTry, posAllowsType } from './deinflect.js';
 import { addMinedNote, queueCsv, capReached, addLocalKnown, unmarkKnown, isLocallyKnown, isKnownFromAnki } from './anki.js';
 import { listZipEntries, readZipEntryText } from './zip.js';
 
@@ -495,13 +495,20 @@ async function importZip(file, loaded) {
     count += parsed.records.length;
     await new Promise((r) => setTimeout(r, 0)); // let the page breathe between banks
   }
-  loaded.push({ name: label, kind: 'yomitan-zip', count });
+  loaded.push({ name: label, kind: 'yomitan-zip', count, source: title });
   return count;
 }
 
 /** Load dictionary files (.zip or .json) into IndexedDB. */
 export async function loadDictionaryFiles(files) {
   const list = [...files].sort((x, y) => naturalCompare(x.name, y.name));
+  // Loose Yomitan files: name the term banks after the index.json title if it was selected too.
+  let batchTitle = '';
+  const indexFile = list.find((f) => f.name.toLowerCase() === 'index.json');
+  if (indexFile) {
+    try { batchTitle = JSON.parse(await indexFile.text()).title || ''; } catch { /* ignore */ }
+  }
+  let batchRow = null;
   let added = 0;
   const skipped = [];
   const loaded = (await getMeta('files')) || [];
@@ -517,14 +524,27 @@ export async function loadDictionaryFiles(files) {
           added += await importZip(file, loaded);
         } else {
           setDictStatus(`Reading ${file.name} (${fi + 1}/${list.length})…`);
-          const parsed = parseJsonText(await file.text(), file.name, file.name.replace(/\.json$/i, ''));
+          const isBank = /^term_bank_\d+\.json$/i.test(file.name);
+          const source = isBank && batchTitle ? batchTitle : file.name.replace(/\.json$/i, '');
+          const parsed = parseJsonText(await file.text(), file.name, source);
           if (!parsed.records.length) {
             if (!['yomitan-index', 'yomitan-meta', 'yomitan-tags'].includes(parsed.kind)) skipped.push(`${file.name} (${parsed.kind})`);
             continue;
           }
+          if (isBank && batchTitle && loaded.some((d) => d.source === batchTitle && d !== batchRow)) {
+            throw new Error(`"${batchTitle}" is already imported. Clear the local dictionary first to re-import it.`);
+          }
           await storeRecords(parsed.records, file.name, fi + 1, list.length);
           added += parsed.records.length;
-          loaded.push({ name: parsed.title || file.name, kind: parsed.kind, count: parsed.records.length });
+          if (isBank && batchTitle) {
+            if (!batchRow) {
+              batchRow = { name: batchTitle, kind: 'yomitan-json', count: 0, source: batchTitle };
+              loaded.push(batchRow);
+            }
+            batchRow.count += parsed.records.length;
+          } else {
+            loaded.push({ name: parsed.title || file.name, kind: parsed.kind, count: parsed.records.length, source });
+          }
         }
       } catch (err) {
         skipped.push(err.message);
@@ -569,20 +589,58 @@ async function refreshDictStatus() {
   }
 }
 
+/** Dictionary name used on its records (older imports didn't store it). */
+function fileSource(f) {
+  if (f.source) return f.source;
+  if (f.kind === 'yomitan-zip') return f.name.replace(/\s\([^()]*\)$/, '');
+  return f.name.replace(/\.json$/i, '');
+}
+
+let lastDictFiles = [];
+
+/** Imported dictionaries with an on/off switch and priority order (top = shown first). */
 function renderDictList(files) {
   if (!ui.dictList) return;
+  lastDictFiles = files;
+  const sources = [...new Set(files.map(fileSource))];
+  sources.sort((x, y) => dictRank(x) - dictRank(y));
+  const counts = new Map();
+  for (const f of files) counts.set(fileSource(f), (counts.get(fileSource(f)) || 0) + Number(f.count || 0));
   ui.dictList.textContent = '';
-  for (const f of files) {
-    const li = document.createElement('li');
-    const name = document.createElement('span');
-    name.className = 'dict-name';
-    name.textContent = f.name;
-    const count = document.createElement('span');
-    count.className = 'dict-count';
-    count.textContent = `${Number(f.count || 0).toLocaleString()} entries`;
-    li.append(name, count);
-    ui.dictList.appendChild(li);
-  }
+  const save = (order, disabled) => {
+    app.settings.dictOrder = order;
+    app.settings.dictDisabled = [...disabled];
+    app.saveSettings();
+    lookupCache.clear();
+    renderDictList(lastDictFiles);
+  };
+  sources.forEach((src, i) => {
+    const prefs = dictPrefs();
+    const toggle = el('input', {
+      type: 'checkbox',
+      checked: !prefs.disabled.has(src),
+      title: 'Use this dictionary for lookups',
+      onchange: () => {
+        const disabled = new Set(dictPrefs().disabled);
+        if (toggle.checked) disabled.delete(src); else disabled.add(src);
+        save(sources, disabled);
+      },
+    });
+    const move = (delta) => {
+      const order = sources.slice();
+      const j = i + delta;
+      [order[i], order[j]] = [order[j], order[i]];
+      save(order, dictPrefs().disabled);
+    };
+    ui.dictList.appendChild(el('li', { class: toggle.checked ? '' : 'dict-off' }, [
+      el('label', { class: 'dict-toggle' }, [toggle, el('span', { class: 'dict-name', text: src })]),
+      el('span', { class: 'dict-count', text: `${(counts.get(src) || 0).toLocaleString()} entries` }),
+      el('span', { class: 'dict-order' }, [
+        el('button', { type: 'button', class: 'icon-btn dict-move', text: '↑', title: 'Show earlier', disabled: i === 0, onclick: () => move(-1) }),
+        el('button', { type: 'button', class: 'icon-btn dict-move', text: '↓', title: 'Show later', disabled: i === sources.length - 1, onclick: () => move(1) }),
+      ]),
+    ]));
+  });
 }
 
 function setDictStatus(msg) {
@@ -606,41 +664,103 @@ function setDictBusy(busy) {
 /* Lookup                                                                    */
 /* ------------------------------------------------------------------------ */
 
-function mergeEntries(records, source) {
+/* ---- Dictionary preferences: order and enabled state ---- */
+
+const LOCAL_SOURCE = 'Local dictionary';
+const KANA_ONLY_TEXT = /^[ぁ-ヿー]+$/;
+
+function dictPrefs() {
+  const s = app.settings;
+  return {
+    order: Array.isArray(s.dictOrder) ? s.dictOrder : [],
+    disabled: new Set(Array.isArray(s.dictDisabled) ? s.dictDisabled : []),
+  };
+}
+
+function dictEnabled(source) {
+  return !dictPrefs().disabled.has(source || LOCAL_SOURCE);
+}
+
+function dictRank(source) {
+  const i = dictPrefs().order.indexOf(source);
+  return i < 0 ? 1000 : i;
+}
+
+function recordLabels(r) {
+  return [...(r.tags || []), ...r.senses.flatMap((x) => x.pos || [])];
+}
+
+/** Entries whose every gloss is just a pointer to another word (Jitendex "⟶笑い"). */
+function isRedirectOnly(e) {
+  return e.senses.length > 0 && e.senses.every((x) => x.glosses.every((g) => /^\s*[⟶→]/.test(g)));
+}
+
+/** Group records into entries per dictionary + headword + reading, best dictionary first. */
+function mergeEntries(records) {
   const map = new Map();
   for (const r of records) {
-    const key = `${r.term}|${r.reading}`;
+    const source = r.source || LOCAL_SOURCE;
+    const key = `${source}|${r.term}|${r.reading}`;
     let e = map.get(key);
     if (!e) {
-      e = { term: r.term, reading: r.reading, senses: [], score: r.score || 0, source: r.source ? `${source}: ${r.source}` : source };
+      e = { term: r.term, reading: r.reading, senses: [], score: r.score || 0, source };
       map.set(key, e);
     }
     e.score = Math.max(e.score, r.score || 0);
-    for (const s of r.senses) {
-      const sig = s.glosses.join('|');
-      if (!e.senses.some((x) => x.glosses.join('|') === sig)) e.senses.push({ pos: s.pos || [], glosses: s.glosses });
+    for (const sense of r.senses) {
+      const sig = sense.glosses.join('|');
+      if (!e.senses.some((x) => x.glosses.join('|') === sig)) e.senses.push({ pos: sense.pos || [], glosses: sense.glosses });
     }
   }
-  return [...map.values()];
+  return [...map.values()].sort((x, y) => dictRank(x.source) - dictRank(y.source) || y.score - x.score);
 }
 
-async function localLookup(candidates) {
+/** Records for a term from enabled dictionaries; for a conjugation guess, only fitting parts of speech. */
+async function recordsFor(term, type = null, index = 'term') {
+  const recs = (await getByIndex(index, term)).filter((r) => dictEnabled(r.source));
+  return type ? recs.filter((r) => posAllowsType(recordLabels(r), type)) : recs;
+}
+
+/**
+ * Local entries for the clicked word, most likely first: the text as written
+ * and kuromoji's base form, then conjugation guesses whose part of speech fits
+ * (咲き → 咲く), then — only for kana text — matches by reading.
+ */
+async function localLookup({ base, surface }) {
   if (!localCount) return [];
-  const seen = new Set();
-  const groups = [];
-  for (const c of candidates) {
-    let recs = await getByIndex('term', c);
-    if (!recs.length) recs = await getByIndex('reading', c);
-    const fresh = recs.filter((r) => !seen.has(r.id));
-    fresh.forEach((r) => seen.add(r.id));
-    if (fresh.length) {
-      const merged = mergeEntries(fresh, 'local').sort((a, b) => b.score - a.score);
-      groups.push(...merged);
-    }
-    if (groups.length >= MAX_ENTRIES) break;
+  const text = surface || base || '';
+  const plan = [];
+  const push = (step) => {
+    if (step.term && !plan.some((p) => p.term === step.term && p.index === step.index && p.type === step.type)) plan.push(step);
+  };
+  push({ term: surface, type: null, reasons: [], index: 'term' });
+  push({ term: base, type: null, reasons: [], index: 'term' });
+  for (const cand of deinflect(text)) {
+    if (!cand.reasons.length) continue;
+    for (const term of termsToTry(cand)) push({ term, type: cand.type, reasons: cand.reasons, index: 'term' });
   }
-  return mergeEntries(groups.flatMap((g) => g.senses.map((s) => ({ term: g.term, reading: g.reading, senses: [s], score: g.score, source: '' }))), 'local')
-    .slice(0, MAX_ENTRIES);
+  // Homophones by reading only make sense for text written in kana.
+  if (KANA_ONLY_TEXT.test(text)) {
+    for (const t of [text, base, katakanaToHiragana(text), hiraganaToKatakana(text)]) push({ term: t, type: null, reasons: [], index: 'reading' });
+  }
+  const entries = [];
+  const seen = new Set();
+  for (const step of plan) {
+    const recs = (await recordsFor(step.term, step.type, step.index)).filter((r) => !seen.has(r.id));
+    recs.forEach((r) => seen.add(r.id));
+    for (const e of mergeEntries(recs)) {
+      if (step.reasons.length && e.term !== surface) e.deinflection = { from: text, reasons: step.reasons };
+      entries.push(e);
+    }
+    if (entries.length >= MAX_ENTRIES * 2) break;
+  }
+  // Explain conjugated forms even when the base form was found directly (キモく → キモい).
+  for (const e of entries) {
+    if (e.deinflection || e.term === text) continue;
+    const cand = deinflect(text).find((c) => c.reasons.length && termsToTry(c).includes(e.term));
+    if (cand) e.deinflection = { from: text, reasons: cand.reasons };
+  }
+  return [...entries.filter((e) => !isRedirectOnly(e)), ...entries.filter(isRedirectOnly)].slice(0, MAX_ENTRIES * 2);
 }
 
 function buildProxyUrl(proxy, url) {
@@ -689,17 +809,6 @@ async function jishoLookup(word) {
  */
 const LONGEST_MATCH_CHARS = 25;
 
-/** Dictionary forms of `text` that exist in the local dictionary, with how they were derived. */
-function deinflectToDictionary(text) {
-  const out = [];
-  for (const cand of deinflect(text)) {
-    for (const term of termsToTry(cand)) {
-      if (hasDictionaryTerm(term) && !out.some((o) => o.term === term)) out.push({ term, reasons: cand.reasons });
-    }
-  }
-  return out;
-}
-
 /**
  * Nazeka/Yomitan-style longest match: the longest prefix of the text starting
  * at the hovered word that is a dictionary word, after deinflection, if longer
@@ -710,14 +819,17 @@ async function longestMatch(following, minLength) {
   const text = following.slice(0, LONGEST_MATCH_CHARS);
   for (let len = text.length; len > minLength; len--) {
     const prefix = text.slice(0, len);
-    for (const { term, reasons } of deinflectToDictionary(prefix)) {
-      const recs = await getByIndex('term', term);
-      if (recs.length) {
-        return mergeEntries(recs, 'local').map((e) => ({
-          ...e,
-          matched: prefix,
-          deinflection: reasons.length ? { from: prefix, reasons } : null,
-        }));
+    for (const cand of deinflect(prefix)) {
+      for (const term of termsToTry(cand)) {
+        if (!hasDictionaryTerm(term)) continue;
+        const recs = await recordsFor(term, cand.type);
+        if (recs.length) {
+          return mergeEntries(recs).map((e) => ({
+            ...e,
+            matched: prefix,
+            deinflection: cand.reasons.length ? { from: prefix, reasons: cand.reasons } : null,
+          }));
+        }
       }
     }
   }
@@ -725,21 +837,15 @@ async function longestMatch(following, minLength) {
 }
 
 export async function lookup({ base, surface, reading, following, exact = false }) {
-  // Deinflected forms of the clicked text, for words kuromoji mis-analysed.
-  const deinflected = surface ? deinflectToDictionary(surface).filter((d) => d.reasons.length) : [];
-  const candidates = [...new Set([base, surface, ...deinflected.map((d) => d.term), reading, reading && hiraganaToKatakana(reading), base && katakanaToHiragana(base)].filter(Boolean))];
-  const key = `${candidates.join('|')}#${following ? following.slice(0, LONGEST_MATCH_CHARS) : ''}#${exact ? 'x' : ''}`;
+  const prefs = dictPrefs();
+  const key = [base, surface, reading, following ? following.slice(0, LONGEST_MATCH_CHARS) : '', exact ? 'x' : '', prefs.order.join(','), [...prefs.disabled].join(',')].join('#');
   if (lookupCache.has(key)) return lookupCache.get(key);
   let result = { entries: [], source: '' };
   try {
     const longer = await longestMatch(following, (surface || base || '').length);
-    const local = (await localLookup(candidates)).map((e) => {
-      if (e.term === surface) return e;
-      const d = deinflected.find((x) => x.term === e.term);
-      return d ? { ...e, deinflection: { from: surface, reasons: d.reasons } } : e;
-    });
-    const seen = new Set(longer.map((e) => `${e.term}|${e.reading}`));
-    const entries = [...longer, ...local.filter((e) => !seen.has(`${e.term}|${e.reading}`))];
+    const local = await localLookup({ base, surface });
+    const seen = new Set(longer.map((e) => `${e.source}|${e.term}|${e.reading}`));
+    const entries = [...longer, ...local.filter((e) => !seen.has(`${e.source}|${e.term}|${e.reading}`))];
     if (entries.length) result = { entries, source: 'Local dictionary' };
   } catch (err) {
     console.warn('Local lookup failed', err);
@@ -990,6 +1096,25 @@ function renderSentence(sentence, surface) {
   return box;
 }
 
+/** Dictionaries that returned entries for this lookup, in priority order. */
+function entrySources() {
+  return [...new Set(popupState.entries.filter((e) => !e.custom).map((e) => e.source))];
+}
+
+function isVisibleEntry(e) {
+  return e.custom || popupState.dictFilter === 'all' || e.source === popupState.dictFilter || entrySources().length < 2;
+}
+
+function firstVisibleIndex() {
+  const i = popupState.entries.findIndex(isVisibleEntry);
+  return i < 0 ? 0 : i;
+}
+
+function shortDictName(name) {
+  const short = String(name).replace(/\s*\[[^\]]*\]\s*/g, ' ').trim() || String(name);
+  return short.length > 22 ? `${short.slice(0, 21)}…` : short;
+}
+
 function selectEntry(i) {
   popupState.entryIdx = i;
   popupState.selected = new Set([0]);
@@ -1102,7 +1227,9 @@ function multiWordText(q, entry) {
 async function phraseWords(text) {
   try {
     const analysis = await analyzeSentenceAsync(text, app.knownWords, { noPhrases: true });
-    return [...new Set(analysis.tokens.filter((t) => t.isContent && t.base !== text).map((t) => t.base))];
+    const words = [...new Set(analysis.tokens.filter((t) => t.isContent && t.base !== text).map((t) => t.base))];
+    // A single (conjugated) word isn't a phrase: "Mark known" already covers it.
+    return words.length >= 2 ? words : [];
   } catch {
     return [];
   }
@@ -1117,7 +1244,7 @@ function wordsFor(text) {
 
 /** Chips for the words inside a phrase; tap one to mark/unmark it known. */
 function renderPhraseWords(text) {
-  const box = el('div', { class: 'dp-words' }, el('span', { class: 'dp-words-title', text: 'Words in this phrase' }));
+  const box = el('div', { class: 'dp-words', hidden: true }, el('span', { class: 'dp-words-title', text: 'Words in this phrase' }));
   const chips = el('div', { class: 'dp-words-chips' });
   box.appendChild(chips);
   const paint = (chip, word) => {
@@ -1129,7 +1256,8 @@ function renderPhraseWords(text) {
   };
   wordsFor(text).then((words) => {
     chips.textContent = '';
-    if (!words.length) { box.hidden = true; return; }
+    if (!words.length) return;
+    box.hidden = false;
     const all = [];
     for (const w of words) {
       const chip = el('button', { type: 'button', class: 'dp-word-chip', lang: 'ja', text: w });
@@ -1226,7 +1354,7 @@ function renderPopup() {
       ? el('div', { class: 'dp-deinflect', lang: 'ja', text: `${entry.deinflection.from} → ${entry.term} · ${entry.deinflection.reasons.join(' · ')}` })
       : null,
     el('div', { class: 'dp-source' }, [
-      entry && entry.custom ? 'My phrases' : (popupState.source || ''),
+      entry && entry.custom ? 'My phrases' : ((entry && entry.source) || popupState.source || ''),
       known ? el('span', { class: 'tag good dp-known', text: 'known' }) : null,
     ]),
   ]);
@@ -1241,13 +1369,33 @@ function renderPopup() {
   } else if (!entry) {
     p.appendChild(el('div', { class: 'dp-msg', text: popupState.error || `No dictionary entry found for 「${q.base || q.surface}」.` }));
   } else {
-    if (popupState.entries.length > 1) {
-      p.appendChild(el('div', { class: 'dp-entries' }, popupState.entries.map((e, i) => el('button', {
+    const sources = entrySources();
+    if (sources.length > 1) {
+      const chip = (value, label) => el('button', {
+        type: 'button',
+        class: 'dp-dict-chip',
+        'aria-pressed': String(popupState.dictFilter === value),
+        title: value === 'all' ? 'Show entries from every dictionary' : value,
+        text: label,
+        onclick: () => {
+          popupState.dictFilter = value;
+          app.settings.lastDict = value;
+          app.saveSettings();
+          selectEntry(firstVisibleIndex());
+          renderPopup();
+        },
+      });
+      p.appendChild(el('div', { class: 'dp-dicts' }, [...sources.map((src) => chip(src, shortDictName(src))), chip('all', 'All')]));
+    }
+    const shown = popupState.entries.map((e, i) => [e, i]).filter(([e]) => isVisibleEntry(e));
+    if (shown.length > 1) {
+      p.appendChild(el('div', { class: 'dp-entries' }, shown.map(([e, i]) => el('button', {
         type: 'button',
         class: e.custom ? 'btn dp-entry-btn dp-entry-custom' : (e.matched ? 'btn dp-entry-btn dp-entry-phrase' : 'btn dp-entry-btn'),
         'aria-pressed': String(i === popupState.entryIdx),
         title: e.custom ? 'Your own definition for this phrase' : (e.matched ? 'Longer match starting at this word' : ''),
-        text: e.custom ? 'My definition' : (e.reading && e.reading !== e.term ? `${e.term}【${e.reading}】` : e.term),
+        text: (e.custom ? 'My definition' : (e.reading && e.reading !== e.term ? `${e.term}【${e.reading}】` : e.term))
+          + (!e.custom && popupState.dictFilter === 'all' && sources.length > 1 ? ` · ${shortDictName(e.source)}` : ''),
         onclick: () => { selectEntry(i); renderPopup(); },
       }))));
     }
@@ -1317,8 +1465,9 @@ function renderPopup() {
   });
   const multiText = popupState.loading ? '' : multiWordText(q, entry);
   if (multiText) {
-    p.appendChild(renderPhraseWords(multiText));
-    p.appendChild(el('label', { class: 'check dp-mark-parts' }, [
+    const wordsBox = renderPhraseWords(multiText);
+    p.appendChild(wordsBox);
+    wordsBox.appendChild(el('label', { class: 'check dp-mark-parts' }, [
       el('input', {
         type: 'checkbox',
         checked: app.settings.markPhraseWordsOnMine !== false,
@@ -1379,6 +1528,7 @@ export async function showPopup(query, anchor, rect) {
     entryIdx: 0,
     selected: new Set([0]),
     phraseWords: null,
+    dictFilter: 'all',
     loading: true,
     error: '',
     source: '',
@@ -1398,6 +1548,11 @@ export async function showPopup(query, anchor, rect) {
     entries = saved && saved.definition ? [custom, ...entries] : [...entries, custom];
   }
   Object.assign(popupState, { entries, source: res.source, error: res.error || '', loading: false });
+  // Start with the dictionary chosen last time if it has results, else the highest-priority one.
+  const sources = entrySources();
+  const last = app.settings.lastDict;
+  popupState.dictFilter = sources.length < 2 ? 'all' : (last === 'all' || sources.includes(last) ? last : sources[0]);
+  popupState.entryIdx = popupState.entries[0] && popupState.entries[0].custom ? 0 : firstVisibleIndex();
   renderPopup();
 }
 
