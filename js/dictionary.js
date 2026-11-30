@@ -1075,7 +1075,7 @@ function currentPayload() {
       base: entry.term,
       reading: (entry.reading || entry.fallbackReading || '').trim(),
       definition: customDefinitionHtml(entry.definition || ''),
-      sentence: buildSentenceHtml(q.sentence, highlightText()),
+      sentence: buildSentenceHtml(currentSentence(), highlightText()),
     };
   }
   const word = entry ? entry.term : (q.base || q.surface);
@@ -1084,16 +1084,75 @@ function currentPayload() {
     base: entry && entry.matched ? entry.term : q.base,
     reading: entry ? entry.reading : (q.reading || ''),
     definition: buildDefinitionHtml(entry, popupState.selected),
-    sentence: buildSentenceHtml(q.sentence, highlightText()),
+    sentence: buildSentenceHtml(currentSentence(), highlightText()),
   };
 }
 
-function renderSentence(sentence, surface) {
-  const box = el('div', { class: 'dp-sentence', lang: 'ja' });
+/** The context sentence to mine: the user's edit if any, else the original. */
+function currentSentence() {
+  return popupState.sentence ?? (popupState.query && popupState.query.sentence) ?? '';
+}
+
+function fillSentence(box, sentence, surface) {
+  box.textContent = '';
   const idx = surface ? sentence.indexOf(surface) : -1;
-  if (idx < 0) { box.textContent = sentence; return box; }
+  if (idx < 0) { box.textContent = sentence; return; }
   box.append(sentence.slice(0, idx), el('b', { text: surface }), sentence.slice(idx + surface.length));
-  return box;
+}
+
+/**
+ * Context sentence with an Edit button. Edits (trim, add context, fix hooker
+ * noise) are used for Send to Anki / Queue CSV; the target stays bolded if present.
+ */
+function renderSentence(surface) {
+  const wrap = el('div', { class: 'dp-sentence-wrap' });
+  const view = el('div', { class: 'dp-sentence', lang: 'ja' });
+  fillSentence(view, currentSentence(), surface);
+  const edited = popupState.sentence != null && popupState.sentence !== popupState.query.sentence;
+  const editor = el('textarea', { class: 'dp-sentence-edit', lang: 'ja', rows: 3, hidden: true, 'aria-label': 'Context sentence' });
+  const editBtn = el('button', { type: 'button', class: 'dp-sentence-btn', text: edited ? '✎ Edited' : '✎ Edit', title: 'Edit the context sentence for this card' });
+  const doneBtn = el('button', { type: 'button', class: 'dp-sentence-btn', text: 'Done', hidden: true });
+  const resetBtn = el('button', { type: 'button', class: 'dp-sentence-btn', text: 'Reset', hidden: !edited, title: 'Back to the original sentence' });
+  const missing = el('span', { class: 'dp-sentence-warn', text: `「${surface}」 isn't in the sentence, so nothing will be bolded.`, hidden: true });
+  const checkMissing = (text) => { missing.hidden = !surface || text.includes(surface); };
+  const open = () => {
+    editor.value = currentSentence();
+    view.hidden = true;
+    editor.hidden = false;
+    editBtn.hidden = true;
+    doneBtn.hidden = false;
+    editor.focus();
+    positionPopup();
+  };
+  const close = () => {
+    const text = editor.value.replace(/\s*\n\s*/g, '').trim();
+    popupState.sentence = text === popupState.query.sentence ? null : text;
+    fillSentence(view, currentSentence(), surface);
+    view.hidden = false;
+    editor.hidden = true;
+    editBtn.hidden = false;
+    doneBtn.hidden = true;
+    const isEdited = popupState.sentence != null;
+    editBtn.textContent = isEdited ? '✎ Edited' : '✎ Edit';
+    resetBtn.hidden = !isEdited;
+    checkMissing(currentSentence());
+    positionPopup();
+  };
+  editBtn.addEventListener('click', open);
+  view.addEventListener('dblclick', open);
+  doneBtn.addEventListener('click', close);
+  resetBtn.addEventListener('click', () => { popupState.sentence = null; editor.value = popupState.query.sentence; close(); });
+  editor.addEventListener('input', () => {
+    popupState.sentence = editor.value.replace(/\s*\n\s*/g, '').trim();
+    checkMissing(editor.value);
+  });
+  editor.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); close(); }
+    if (e.key === 'Escape') { e.stopPropagation(); close(); }
+  });
+  checkMissing(currentSentence());
+  wrap.append(view, editor, el('div', { class: 'dp-sentence-tools' }, [missing, resetBtn, doneBtn, editBtn]));
+  return wrap;
 }
 
 /** Dictionaries that returned entries for this lookup, in priority order. */
@@ -1421,7 +1480,7 @@ function renderPopup() {
     }
   }
 
-  if (q.sentence) p.appendChild(renderSentence(q.sentence, highlightText()));
+  if (q.sentence) p.appendChild(renderSentence(highlightText()));
 
   const reached = capReached();
   const sendBtn = el('button', {
@@ -1529,6 +1588,7 @@ export async function showPopup(query, anchor, rect) {
     selected: new Set([0]),
     phraseWords: null,
     dictFilter: 'all',
+    sentence: null,
     loading: true,
     error: '',
     source: '',
