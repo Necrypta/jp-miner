@@ -133,10 +133,8 @@ With no local match, the app queries `https://jisho.org/api/v1/search/words`. Ji
 
 ## 5. Texthooker (VN mode)
 
-- **Clipboard polling** (Chrome / Edge only): enable Textractor's *Copy to Clipboard* extension, then tick **Clipboard polling**. The app reads the clipboard every ~400 ms (adjustable) and adds new Japanese text.
-  - Browsers only allow `navigator.clipboard.readText()` while the page is **focused**. Chrome and Edge ask for clipboard permission once. If the game window has focus, lines are picked up once you switch back to the browser.
-  - **Not available in Firefox.** Firefox only reads the clipboard right after a click or keypress, and shows a "Paste" confirmation menu at the mouse pointer for text copied from other apps. Polling would keep opening that menu, which blocks clicks and Shift lookups on the page, so the toggle is disabled there. If any browser starts prompting on every read, polling stops by itself.
-- **Clipboard Inserter extension** (Firefox and Chrome, hands-free): install [Clipboard Inserter](https://addons.mozilla.org/firefox/addon/clipboard-inserter/) ([Chrome version](https://chromewebstore.google.com/search/clipboard%20inserter)) and use Textractor's *Copy to Clipboard*. Then click the extension's icon on the JP Miner tab to switch it on. The extension adds each copied line to the page, and JP Miner moves it into the VN log automatically. No toggle is needed. Keep the extension's default settings (insert a `p` element into `body`).
+- **Clipboard polling**: enable Textractor's *Copy to Clipboard* extension, then tick **Clipboard polling**. The app reads the clipboard every ~400 ms (adjustable) and adds new Japanese text.
+  - Browsers only allow `navigator.clipboard.readText()` while the page is **focused**. Chrome and Edge ask for clipboard permission once. Firefox asks with a paste prompt on every read, so Chromium is recommended. If the game window has focus, lines are picked up once you switch back to the browser.
 - **WebSocket** (fully hands-free, even while the game has focus): install a Textractor WebSocket extension such as `textractor_websocket`, which listens on `ws://localhost:6677`. Then tick **WebSocket**. Plain-text and JSON (`{ "sentence": … }`) messages are both accepted.
 - **Manual**: paste into the box at the bottom and press **Add** or Ctrl+Enter.
 - **Text cleaner** (toggle): removes speaker brackets `【…】`, stray line breaks, and consecutive duplicate lines. The individual rules are under **Settings → Texthooker**.

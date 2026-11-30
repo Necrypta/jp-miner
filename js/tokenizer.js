@@ -18,6 +18,7 @@ const pending = new Map();  // request id -> {resolve, reject}
 
 const tokenCache = new Map();
 const TOKEN_CACHE_MAX = 20000;
+const LOAD_TIMEOUT_MS = 90000;
 
 /* ------------------------------------------------------------------------ */
 /* Loading                                                                   */
@@ -32,13 +33,22 @@ function startWorker() {
       reject(err);
       return;
     }
-    const fail = (message) => {
+    let settled = false;
+    const timer = setTimeout(() => fail(`Timed out after ${LOAD_TIMEOUT_MS / 1000}s loading the tokenizer dictionary.`, true), LOAD_TIMEOUT_MS);
+    const fail = (message, isDictionaryError = /Dictionary download failed|Timed out/.test(message)) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
       w.terminate();
-      reject(new Error(message));
+      // A failed dictionary download would fail the same way on the main thread.
+      reject(Object.assign(new Error(message), { noFallback: isDictionaryError }));
     };
     w.onmessage = (e) => {
       const msg = e.data || {};
       if (msg.type === 'ready') {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
         w.onmessage = onWorkerMessage;
         w.onerror = onWorkerCrash;
         resolve(w);
@@ -87,13 +97,47 @@ function injectKuromojiScript(timeoutMs = 30000) {
   });
 }
 
+/**
+ * kuromoji joins dictionary URLs with a path helper that turns "https://host"
+ * into "https:/host", which an https page resolves against its own origin
+ * (404). Repair such URLs and report failed downloads, which kuromoji misses
+ * over HTTP/2 (empty status text). Only kuromoji's malformed URLs are rewritten.
+ */
+function patchXhrForKuromoji(onFail) {
+  const proto = XMLHttpRequest.prototype;
+  if (proto.jpMinerPatched) return;
+  const open = proto.open;
+  proto.open = function patchedOpen(method, url, ...rest) {
+    const fixed = typeof url === 'string' ? url.replace(/^(https?):\/(?!\/)/i, '$1://') : url;
+    if (fixed !== url || (typeof fixed === 'string' && fixed.startsWith(DIC_PATH))) {
+      this.addEventListener('load', () => {
+        if (this.status !== 200 && this.status !== 0) onFail(`Dictionary download failed (HTTP ${this.status}) for ${fixed}`);
+      });
+      this.addEventListener('error', () => onFail(`Dictionary download failed (network error) for ${fixed}`));
+    }
+    return open.call(this, method, fixed, ...rest);
+  };
+  proto.jpMinerPatched = true;
+}
+
 async function startMainThread() {
   const kuromoji = await injectKuromojiScript();
   return new Promise((resolve, reject) => {
-    kuromoji.builder({ dicPath: DIC_PATH }).build((err, built) => {
+    let settled = false;
+    const finish = (err, built) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
       if (err) reject(err instanceof Error ? err : new Error(String(err)));
       else resolve(built);
-    });
+    };
+    const timer = setTimeout(() => finish(new Error(`Timed out after ${LOAD_TIMEOUT_MS / 1000}s loading the tokenizer dictionary.`)), LOAD_TIMEOUT_MS);
+    patchXhrForKuromoji((message) => finish(new Error(message)));
+    try {
+      kuromoji.builder({ dicPath: DIC_PATH }).build(finish);
+    } catch (err) {
+      finish(err);
+    }
   });
 }
 
@@ -109,6 +153,7 @@ export function loadTokenizer() {
     try {
       worker = await startWorker();
     } catch (err) {
+      if (err.noFallback) throw err;
       console.warn('Tokenizer worker unavailable, falling back to the main thread:', err.message);
       worker = null;
       mainTokenizer = await startMainThread();
