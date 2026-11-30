@@ -51,6 +51,8 @@ for (const [u, i, a, e, o, te, ta] of GODAN) {
   rule(`${i}すぎる`, u, ['v1'], 'v5', 'too much (すぎる)');
   rule(`${i}なさい`, u, [], 'v5', 'polite imperative');
   rule(i, u, [], 'v5', 'stem (連用形)');
+  // 音便 stem before て/た that was split off (抜い|て, 読ん|で, 待っ|た).
+  if (te.slice(0, -1) !== i) rule(te.slice(0, -1), u, [], 'v5', 'stem (音便)', true);
 }
 // 行く is irregular: 行って / 行った, not 行いて.
 rule('行って', '行く', ['te'], 'v5', 'て-form');
