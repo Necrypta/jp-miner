@@ -1559,6 +1559,23 @@ function positionPopup() {
   popupState.rect = rect;
   const w = p.offsetWidth;
   const h = p.offsetHeight;
+  // Vertical text (PDF tategaki): open beside the column, preferring the
+  // right side (already-read columns) so the rest of the column stays visible.
+  const vertical = (anchor && anchor.isConnected && anchor.closest('.pdf-vert'))
+    || (!anchor && rect.height > 1.5 * rect.width && rect.height > 30);
+  if (vertical) {
+    const right = rect.right + 8;
+    const leftSide = rect.left - 8 - w;
+    let x = null;
+    if (right + w <= ox + vw - margin) x = right;
+    else if (leftSide >= ox + margin) x = leftSide;
+    if (x !== null) {
+      const y = Math.max(oy + margin, Math.min(rect.top, oy + vh - h - margin));
+      p.style.left = `${Math.round(x)}px`;
+      p.style.top = `${Math.round(y)}px`;
+      return;
+    }
+  }
   let left = rect.left + rect.width / 2 - w / 2;
   left = Math.max(ox + margin, Math.min(left, ox + vw - w - margin));
   const below = rect.bottom + 8;

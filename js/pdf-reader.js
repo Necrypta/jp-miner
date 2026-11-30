@@ -8,6 +8,10 @@ import { attachLookup, hidePopup } from './dictionary.js';
 const PDFJS_VERSION = '3.11.174';
 const PDFJS_BASE = `https://cdn.jsdelivr.net/npm/pdfjs-dist@${PDFJS_VERSION}`;
 const ENDERS_RE = /[。！？!?」』）)】]$/;
+// The text layer is invisible; only its character advances matter. Japanese
+// fonts give every kana/kanji a 1em advance (also vertically), whereas a
+// generic fallback can mix fonts with uneven or missing vertical metrics.
+const JP_LAYER_FONTS = '"Yu Gothic", YuGothic, Meiryo, "MS Gothic", "Hiragino Sans", "Hiragino Kaku Gothic ProN", "Noto Sans CJK JP", "Noto Sans JP", "Source Han Sans JP", IPAGothic, "IPAexGothic", "Droid Sans Fallback"';
 
 let app = null;
 const ui = {};
@@ -108,6 +112,48 @@ function fillItemSpan(span, str, range, pieces, pieceIdxRef, pageText) {
   }
 }
 
+/**
+ * Group the page's text items into layer units. Runs of upright, horizontal-
+ * font glyphs placed one under another (vertical text drawn glyph by glyph,
+ * common in converted or OCR'd books) become one vertical column unit, like
+ * text in a vertical font; everything else stays one unit per item.
+ */
+function groupItems(geo, ranges, scale) {
+  const short = (g) => !g.vfont && Math.abs(g.angle) < 1e-3 && [...g.item.str.trim()].length <= 2;
+  const follows = (a, b) => {
+    if (!short(a) || !short(b) || ranges[a.idx].end !== ranges[b.idx].start) return false;
+    const fs = Math.max(a.fontHeight, b.fontHeight);
+    if (Math.min(a.fontHeight, b.fontHeight) < 0.8 * fs) return false; // e.g. furigana next to the column
+    const dx = Math.abs(a.tx[4] - b.tx[4]);
+    const dy = b.tx[5] - a.tx[5];
+    return dx < 0.35 * fs && dy > 0.5 * fs && dy < 2.5 * fs;
+  };
+  const units = [];
+  for (let i = 0; i < geo.length; i++) {
+    let j = i;
+    while (j + 1 < geo.length && follows(geo[j], geo[j + 1])) j++;
+    const first = geo[i];
+    if (j === i) {
+      units.push({
+        kind: first.vfont ? 'vfont' : 'h',
+        g: first,
+        range: ranges[first.idx],
+        targetLength: (first.vfont ? first.item.height : first.item.width) * scale,
+      });
+      continue;
+    }
+    const last = geo[j];
+    units.push({
+      kind: 'stack',
+      g: first,
+      range: { start: ranges[first.idx].start, end: ranges[last.idx].end },
+      targetLength: last.tx[5] - first.tx[5] + Math.max(last.item.width * scale, last.fontHeight * 0.5),
+    });
+    i = j;
+  }
+  return units;
+}
+
 function buildTextLayer(page, viewport, layer) {
   const pdfjs = getPdfjs();
   const { textContent, pageText, ranges } = page;
@@ -119,46 +165,75 @@ function buildTextLayer(page, viewport, layer) {
       console.warn('Tokenizing page failed', err);
     }
   }
-  const ref = { i: 0 };
-  const spans = [];
-  textContent.items.forEach((item, idx) => {
-    const range = ranges[idx];
-    if (!range || !item.str) return;
+  const geo = textContent.items.map((item, idx) => {
+    if (!ranges[idx] || !item.str) return null;
     const style = textContent.styles[item.fontName] || {};
     const tx = pdfjs.Util.transform(viewport.transform, item.transform);
-    let angle = Math.atan2(tx[1], tx[0]);
-    if (style.vertical) angle += Math.PI / 2;
-    const fontHeight = Math.hypot(tx[2], tx[3]);
+    return { item, idx, style, tx, angle: Math.atan2(tx[1], tx[0]), fontHeight: Math.hypot(tx[2], tx[3]), vfont: !!style.vertical };
+  }).filter(Boolean);
+
+  const ref = { i: 0 };
+  const spans = [];
+  for (const unit of groupItems(geo, ranges, viewport.scale)) {
+    const { style, tx, angle, fontHeight } = unit.g;
     const ascent = style.ascent ? style.ascent : (style.descent ? 1 + style.descent : 0.8);
+    const vertical = unit.kind !== 'h';
+    const span = document.createElement('span');
+    span.className = vertical ? 'pdf-item pdf-vert' : 'pdf-item';
     let left;
     let top;
-    if (angle === 0) {
+    if (unit.kind === 'vfont') {
+      // Vertical (tategaki) fonts: the text origin is the top centre of the
+      // column, so lay the item out as a real vertical line of upright
+      // characters, shifted left by half a column below. (Rotating a
+      // horizontal line instead leaves the hit boxes beside the glyphs, which
+      // made kana unselectable and broke Shift+hover.)
+      left = tx[4];
+      top = tx[5];
+    } else if (unit.kind === 'stack') {
+      // Column of horizontal glyphs: start at the first glyph's box.
       left = tx[4];
       top = tx[5] - fontHeight * ascent;
     } else {
       left = tx[4] + fontHeight * ascent * Math.sin(angle);
       top = tx[5] - fontHeight * ascent * Math.cos(angle);
     }
-    const span = document.createElement('span');
-    span.className = 'pdf-item';
     span.style.left = `${left}px`;
     span.style.top = `${top}px`;
     span.style.fontSize = `${fontHeight}px`;
-    span.style.fontFamily = style.fontFamily || 'sans-serif';
-    fillItemSpan(span, item.str, range, pieces, ref, pageText);
+    span.style.fontFamily = `${JP_LAYER_FONTS}, ${style.fontFamily || 'sans-serif'}`;
+    fillItemSpan(span, pageText.slice(unit.range.start, unit.range.end), unit.range, pieces, ref, pageText);
     layer.appendChild(span);
-    const targetLength = (style.vertical ? item.height : item.width) * viewport.scale;
-    spans.push({ span, angle, targetLength });
-  });
+    spans.push({ span, angle, targetLength: unit.targetLength, vertical, shift: unit.kind === 'vfont' ? -fontHeight / 2 : 0 });
+  }
   // Measure once, then write transforms (avoids layout thrashing).
-  const widths = spans.map(({ span }) => span.getBoundingClientRect().width);
-  spans.forEach(({ span, angle, targetLength }, i) => {
-    const w = widths[i];
-    const sx = w > 0 && targetLength > 0 ? targetLength / w : 1;
+  const sizes = spans.map(({ span, vertical }) => {
+    const r = span.getBoundingClientRect();
+    return vertical ? r.height : r.width;
+  });
+  spans.forEach(({ span, angle, targetLength, vertical, shift }, i) => {
+    const len = sizes[i];
+    const s = len > 0 && targetLength > 0 ? targetLength / len : 1;
     const parts = [];
-    if (angle !== 0) parts.push(`rotate(${angle}rad)`);
-    if (Math.abs(sx - 1) > 0.01) parts.push(`scaleX(${sx})`);
+    if (Math.abs(angle) > 1e-3) parts.push(`rotate(${angle}rad)`);
+    if (shift) parts.push(`translateX(${shift}px)`);
+    if (Math.abs(s - 1) > 0.01) parts.push(vertical ? `scaleY(${s})` : `scaleX(${s})`);
     if (parts.length) span.style.transform = parts.join(' ');
+  });
+  // Drag-selection helper (as in PDF.js): while the mouse is down, a blank
+  // layer behind the text catches the pointer in gaps between items so the
+  // selection doesn't jump to the start of the page.
+  const end = document.createElement('div');
+  end.className = 'endOfContent';
+  layer.appendChild(end);
+}
+
+/** Selection helper events for a text layer (see buildTextLayer). */
+function wireTextLayer(layer) {
+  const stop = () => layer.classList.remove('selecting');
+  layer.addEventListener('mousedown', () => {
+    layer.classList.add('selecting');
+    document.addEventListener('mouseup', stop, { once: true, capture: true });
   });
 }
 
@@ -178,10 +253,13 @@ async function addTextLayer(page, token) {
   const layer = document.createElement('div');
   layer.className = 'textLayer';
   layer.lang = 'ja';
-  buildTextLayer(page, page.viewport, layer);
+  // Attach first: buildTextLayer measures the spans to stretch them over the
+  // glyphs, which only works once they are laid out in the document.
   const old = page.el.querySelector('.textLayer');
   if (old) old.replaceWith(layer);
   else page.el.appendChild(layer);
+  buildTextLayer(page, page.viewport, layer);
+  wireTextLayer(layer);
 }
 
 async function buildTextView(page, token) {
