@@ -49,6 +49,8 @@ function slim(tokens) {
     reading: t.reading,
     pos: t.pos,
     pos_detail_1: t.pos_detail_1,
+    pos_detail_2: t.pos_detail_2,
+    word_type: t.word_type,
   }));
 }
 

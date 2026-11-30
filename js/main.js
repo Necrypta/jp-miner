@@ -21,7 +21,6 @@ const DEFAULT_SETTINGS = {
   ankiUrl: 'http://127.0.0.1:8765',
   ankiKey: '',
   deck: '',
-  knownSource: '__target__',
   knownExcludeSuspended: true,
   model: '',
   fieldWord: '',

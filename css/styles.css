@@ -465,10 +465,22 @@ input[type="file"] { max-width: 100%; color: var(--text-muted); }
 .dict-popup .dp-msg { color: var(--text-muted); padding: 12px 0; }
 .dict-popup .dp-known { margin-left: 6px; }
 .dict-popup .dp-sense-all { color: var(--text-muted); }
+.dict-popup .dp-deinflect { font-size: 0.8rem; color: var(--text-muted); margin-top: 2px; }
 .dict-popup .dp-entry-phrase { border-style: dashed; }
 .dict-popup .dp-hint { margin: 0 0 6px; color: var(--warning); font-size: 0.85rem; }
 .dict-popup .dp-extra { display: flex; justify-content: flex-end; margin-top: 8px; }
 .dict-popup .dp-phrase-btn { min-height: 36px; font-size: 0.88rem; }
+.dict-popup .dp-extra { gap: 8px; flex-wrap: wrap; }
+.dict-popup .dp-entry-custom { border-style: dotted; }
+.dict-popup .dp-custom { display: grid; gap: 4px; margin: 8px 0; }
+.dict-popup .dp-custom-label { font-size: 0.75rem; color: var(--text-muted); text-transform: uppercase; letter-spacing: 0.05em; }
+.dict-popup .dp-custom-reading { min-height: 36px; font-family: var(--font-jp); }
+.dict-popup .dp-custom-def { font-family: var(--font-jp); font-size: 0.92rem; min-height: 64px; max-height: 8.5em; resize: vertical; }
+.dict-popup .dp-parts { margin-top: 6px; }
+.dict-popup .dp-parts-title { font-size: 0.75rem; color: var(--text-muted); text-transform: uppercase; letter-spacing: 0.05em; margin-bottom: 2px; }
+.dict-popup .dp-part { border-top: 1px solid var(--border); padding-top: 4px; }
+.dict-popup .dp-part-word { font-family: var(--font-jp); font-weight: 600; }
+.dict-popup .dp-part .dp-senses { margin: 2px 0 6px; }
 
 /* -------------------------------------------------------------------------
    Settings drawer
@@ -515,6 +527,15 @@ input[type="file"] { max-width: 100%; color: var(--text-muted); }
 .field > span { font-size: 0.85rem; color: var(--text-muted); display: block; }
 .field > span.field-row { display: flex; justify-content: space-between; gap: 8px; }
 .field-help { font-size: 0.85rem; color: var(--text-muted); margin: 0; }
+
+/* Known Words Source checklist */
+.check-list { max-height: 220px; overflow-y: auto; border: 1px solid var(--border); border-radius: var(--radius); background: var(--bg); padding: 4px; overscroll-behavior: contain; }
+.check-row { display: flex; align-items: center; gap: 8px; min-height: 34px; padding: 2px 8px; border-radius: 6px; cursor: pointer; font-size: 0.9rem; overflow-wrap: anywhere; }
+.check-row:hover { background: var(--bg-elev-2); }
+.check-row.special { font-weight: 600; }
+.check-row.special + .check-row:not(.special) { border-top: 1px solid var(--border); margin-top: 4px; padding-top: 6px; }
+.check-row:has(input:disabled) { opacity: 0.5; }
+@media (pointer: coarse) { .check-row { min-height: var(--touch); } }
 
 /* Help boxes */
 .help-box { border: 1px solid var(--border); border-radius: var(--radius); padding: 4px 12px 10px; background: var(--bg); font-size: 0.85rem; }

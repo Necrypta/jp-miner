@@ -230,41 +230,79 @@ export function forgetKnown(...words) {
   rebuildKnown();
 }
 
+/** Ticked Known Words Source entries: '__target__', '__all__' or deck names. */
+function getKnownSources() {
+  const list = app.settings.knownSources;
+  return Array.isArray(list) ? list : ['__target__'];
+}
+
+/** Whether the ticked sources can be synced right now. */
+function canSyncKnown() {
+  const sources = getKnownSources();
+  return sources.some((src) => src !== '__target__') || (sources.includes('__target__') && !!app.settings.deck);
+}
+
+/** Resolve ticked sources into labelled Anki searches. */
+function knownQueries() {
+  const s = app.settings;
+  const sources = getKnownSources();
+  if (!sources.length) throw new Error('Tick at least one deck under Known Words Source.');
+  if (sources.includes('__all__')) return [{ label: 'All decks', query: 'deck:*' }];
+  const out = [];
+  for (const src of sources) {
+    const deck = src === '__target__' ? s.deck : src;
+    if (!deck) {
+      if (sources.length === 1) throw new Error('Select a Target Export Deck first, or tick other decks under Known Words Source.');
+      continue;
+    }
+    if (!out.some((q) => q.label === deck)) out.push({ label: deck, query: deckQuery(deck) });
+  }
+  return out;
+}
+
 /**
- * Pull every headword from the Known Words Source decks into the known set.
+ * Pull every headword from the ticked Known Words Source decks into the known
+ * set. Decks may use different note types; the word field is chosen per note.
  */
 export async function syncKnownWords() {
   if (syncing) return;
   syncing = true;
   const s = app.settings;
   try {
-    let query;
-    if (s.knownSource === '__all__') query = 'deck:*';
-    else if (s.knownSource === '__target__' || !s.knownSource) {
-      if (!s.deck) throw new Error('Select a Target Export Deck first (or choose "All decks").');
-      query = deckQuery(s.deck);
-    } else query = deckQuery(s.knownSource);
-    if (s.knownExcludeSuspended) query += ' -is:suspended';
-
+    const queries = knownQueries();
+    const suffix = s.knownExcludeSuspended ? ' -is:suspended' : '';
     setStatus('Syncing known words…');
-    const ids = await invoke('findNotes', { query }, 30000);
-    const words = new Set();
-    const batches = chunk(ids, 500);
+    const perSource = [];
+    const allIds = new Set();
+    for (const q of queries) {
+      const ids = await invoke('findNotes', { query: `${q.query}${suffix}` }, 30000);
+      perSource.push({ label: q.label, ids });
+      for (const id of ids) allIds.add(id);
+    }
+    const noteWords = new Map();
+    const ids = [...allIds];
     let done = 0;
-    for (const batch of batches) {
+    for (const batch of chunk(ids, 500)) {
       const infos = await invoke('notesInfo', { notes: batch }, 60000);
       for (const note of infos) {
         if (!note || !note.fields) continue;
         const value = getFieldValue(note.fields, s.fieldWord, WORD_FIELD_PRIORITY, 0);
-        for (const w of normalizeHeadwords(value)) words.add(w);
+        noteWords.set(note.noteId, normalizeHeadwords(value));
       }
       done += batch.length;
       setStatus(`Syncing known words… ${done} / ${ids.length} notes`);
     }
+    const words = new Set();
+    for (const list of noteWords.values()) for (const w of list) words.add(w);
+    const breakdown = perSource.map(({ label, ids: deckIds }) => {
+      const deckWords = new Set();
+      for (const id of deckIds) for (const w of noteWords.get(id) || []) deckWords.add(w);
+      return `${label}: ${deckWords.size.toLocaleString()}`;
+    });
     ankiWords = words;
     saveJSON(KNOWN_CACHE_KEY, [...ankiWords]);
     rebuildKnown();
-    setStatus(`Connected · ${ankiWords.size} known words from ${ids.length} notes.`);
+    setStatus(`Connected · ${ankiWords.size.toLocaleString()} known words (${breakdown.join(' · ')}).`);
   } catch (err) {
     setStatus(err.message, true);
     app.toast(err.message, 'error');
@@ -323,13 +361,50 @@ function fillSelect(select, options, selected, placeholder) {
   select.value = values.includes(selected) ? selected : (values[0] ?? '');
 }
 
-function fillKnownSource(decks) {
-  const opts = [
-    { value: '__target__', label: 'Same as target deck' },
-    { value: '__all__', label: 'All decks' },
-    ...decks.map((d) => ({ value: d, label: d })),
-  ];
-  fillSelect(ui.knownSource, opts, app.settings.knownSource || '__target__');
+let knownDecks = [];
+let knownSyncTimer = null;
+
+/** Checklist of decks for Known Words Source (any combination, across deck groups). */
+function renderKnownSources(decks) {
+  const s = app.settings;
+  const sources = getKnownSources();
+  knownDecks = [...new Set([...decks, ...sources.filter((src) => !src.startsWith('__'))])].sort((a, b) => a.localeCompare(b));
+  const box = ui.knownSources;
+  box.textContent = '';
+  const row = (value, label, extraClass = '') => {
+    const input = document.createElement('input');
+    input.type = 'checkbox';
+    input.value = value;
+    input.checked = sources.includes(value);
+    const span = document.createElement('span');
+    span.textContent = label;
+    const lab = document.createElement('label');
+    lab.className = `check-row ${extraClass}`.trim();
+    lab.dataset.deck = value;
+    lab.append(input, span);
+    box.appendChild(lab);
+  };
+  row('__target__', s.deck ? `Target deck (${s.deck})` : 'Target deck', 'special');
+  row('__all__', 'All decks', 'special');
+  for (const d of knownDecks) row(d, d);
+  ui.knownFilter.hidden = knownDecks.length <= 8;
+  applyKnownFilter();
+  syncKnownDisabled();
+}
+
+function applyKnownFilter() {
+  const q = ui.knownFilter.value.trim().toLowerCase();
+  for (const lab of ui.knownSources.querySelectorAll('.check-row:not(.special)')) {
+    lab.hidden = !!q && !lab.dataset.deck.toLowerCase().includes(q);
+  }
+}
+
+/** "All decks" makes the individual boxes irrelevant. */
+function syncKnownDisabled() {
+  const all = ui.knownSources.querySelector('input[value="__all__"]');
+  for (const input of ui.knownSources.querySelectorAll('input')) {
+    if (input.value !== '__all__') input.disabled = !!(all && all.checked);
+  }
 }
 
 async function loadFields(model, forceAuto = false) {
@@ -358,13 +433,12 @@ export async function populateSelectors() {
   decks.sort((a, b) => a.localeCompare(b));
   models.sort((a, b) => a.localeCompare(b));
   fillSelect(ui.deck, decks, s.deck, '— select deck —');
-  fillKnownSource(decks);
+  renderKnownSources(decks);
   const defaultModel = s.model && models.includes(s.model)
     ? s.model
     : (models.find((m) => /japanese|jp|mining|vocab/i.test(m)) || models.find((m) => m === 'Basic') || models[0] || '');
   fillSelect(ui.model, models, defaultModel, '— select note type —');
   s.deck = ui.deck.value;
-  s.knownSource = ui.knownSource.value;
   const modelChanged = s.model !== ui.model.value;
   s.model = ui.model.value;
   app.saveSettings();
@@ -390,7 +464,7 @@ export async function connect({ sync = true, quiet = false } = {}) {
     setStatus(`Connected (AnkiConnect v${version}).`);
     await populateSelectors();
     await refreshDailyCount();
-    if (sync && (app.settings.deck || app.settings.knownSource === '__all__' || (app.settings.knownSource && app.settings.knownSource !== '__target__'))) {
+    if (sync && canSyncKnown()) {
       await syncKnownWords();
     }
     clearInterval(countTimer);
@@ -589,7 +663,8 @@ export function initAnki(appCtx) {
     test: $('anki-test'),
     sync: $('anki-sync'),
     deck: $('set-deck'),
-    knownSource: $('set-known-source'),
+    knownSources: $('known-sources'),
+    knownFilter: $('known-filter'),
     excludeSuspended: $('set-known-exclude-suspended'),
     model: $('set-model'),
     fieldWord: $('set-field-word'),
@@ -611,8 +686,13 @@ export function initAnki(appCtx) {
   ui.excludeSuspended.checked = !!s.knownExcludeSuspended;
   // Show saved selections even before connecting.
   if (s.deck) fillSelect(ui.deck, [s.deck], s.deck);
-  const savedSource = s.knownSource && !['__target__', '__all__'].includes(s.knownSource) ? [s.knownSource] : [];
-  fillKnownSource(savedSource);
+  // Older versions stored a single Known Words Source.
+  if (!Array.isArray(s.knownSources)) {
+    s.knownSources = s.knownSource ? [s.knownSource] : ['__target__'];
+    delete s.knownSource;
+    app.saveSettings();
+  }
+  renderKnownSources([]);
   if (s.model) fillSelect(ui.model, [s.model], s.model);
   if (s.fieldWord) fillSelect(ui.fieldWord, [s.fieldWord], s.fieldWord);
   fillSelect(ui.fieldDef, s.fieldDef ? [s.fieldDef] : [], s.fieldDef, '(none)');
@@ -657,13 +737,18 @@ export function initAnki(appCtx) {
     s.deck = ui.deck.value;
     app.saveSettings();
     await refreshDailyCount();
-    if (s.knownSource === '__target__' && s.deck) await syncKnownWords();
+    renderKnownSources(knownDecks);
+    if (getKnownSources().includes('__target__') && s.deck) await syncKnownWords();
   });
-  ui.knownSource.addEventListener('change', () => {
-    s.knownSource = ui.knownSource.value;
+  ui.knownSources.addEventListener('change', () => {
+    s.knownSources = [...ui.knownSources.querySelectorAll('input:checked')].map((i) => i.value);
     app.saveSettings();
-    if (connected) syncKnownWords();
+    syncKnownDisabled();
+    // Ticking several decks in a row triggers one sync.
+    clearTimeout(knownSyncTimer);
+    knownSyncTimer = setTimeout(() => { if (connected && s.knownSources.length) syncKnownWords(); }, 600);
   });
+  ui.knownFilter.addEventListener('input', applyKnownFilter);
   ui.excludeSuspended.addEventListener('change', () => {
     s.knownExcludeSuspended = ui.excludeSuspended.checked;
     app.saveSettings();
