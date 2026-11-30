@@ -382,56 +382,30 @@ function refreshHookStatus() {
 
 /* ---- Clipboard polling (Textractor "Copy to Clipboard") ---- */
 
-// Firefox only lets pages read the clipboard right after a click/keypress and
-// shows a "Paste" confirmation menu at the mouse pointer for text copied from
-// other apps. Polling would keep opening that menu, which swallows clicks and
-// keys on the page, so polling is not offered there.
-const IS_FIREFOX = /\bFirefox\//.test(navigator.userAgent);
-const FIREFOX_CLIPBOARD_MSG = 'Clipboard polling does not work in Firefox: it asks for permission on every read. '
-  + 'Use the "Clipboard Inserter" browser extension or the WebSocket option instead (see README).';
-const CLIPBOARD_READ_TIMEOUT_MS = 1500;
-
-function disableClipboardPolling(message) {
-  stopClipboardPolling();
-  const toggle = document.getElementById('vn-clipboard-toggle');
-  if (toggle) toggle.checked = false;
-  app.settings.clipboardPoll = false;
-  app.saveSettings();
-  app.toast(message, 'error');
-}
-
 async function pollClipboardOnce() {
   if (!vn.polling || document.hidden) return;
   if (!document.hasFocus()) { refreshHookStatus(); return; }
   try {
-    let timer;
-    const timeout = new Promise((_, reject) => {
-      timer = setTimeout(() => reject(Object.assign(new Error('timeout'), { name: 'PromptTimeout' })), CLIPBOARD_READ_TIMEOUT_MS);
-    });
-    const text = await Promise.race([navigator.clipboard.readText(), timeout]).finally(() => clearTimeout(timer));
+    const text = await navigator.clipboard.readText();
     if (vn.lastClipboard === null) {
       vn.lastClipboard = text; // ignore whatever was on the clipboard before enabling
     } else if (text && text !== vn.lastClipboard) {
       vn.lastClipboard = text;
-      if (/[\u3040-\u30ff\u3400-\u9fff]/.test(text)) addLine(text);
+      if (/[぀-ヿ㐀-鿿]/.test(text)) addLine(text);
     }
     refreshHookStatus();
   } catch (err) {
     if (err && err.name === 'NotAllowedError' && !document.hasFocus()) { refreshHookStatus(); return; }
-    if (err && err.name === 'PromptTimeout') {
-      disableClipboardPolling('Clipboard polling stopped: the browser is asking for permission on each read. '
-        + 'Dismiss its "Paste" prompt, then use the Clipboard Inserter extension or the WebSocket option.');
-      return;
-    }
-    disableClipboardPolling(`Clipboard access denied (${err.message}). Allow clipboard permission for this site.`);
+    stopClipboardPolling();
+    const toggle = document.getElementById('vn-clipboard-toggle');
+    if (toggle) toggle.checked = false;
+    app.settings.clipboardPoll = false;
+    app.saveSettings();
+    app.toast(`Clipboard access denied (${err.message}). Allow clipboard permission for this site.`, 'error');
   }
 }
 
 function startClipboardPolling() {
-  if (IS_FIREFOX) {
-    app.toast(FIREFOX_CLIPBOARD_MSG, 'error');
-    return false;
-  }
   if (!navigator.clipboard || !navigator.clipboard.readText) {
     app.toast('This browser does not support reading the clipboard (navigator.clipboard.readText).', 'error');
     return false;
@@ -500,33 +474,6 @@ function disconnectWebSocket() {
   refreshHookStatus();
 }
 
-/* ---- Clipboard Inserter extension (Firefox & Chrome) ---- */
-
-/**
- * The "Clipboard Inserter" extension watches the clipboard and appends each
- * new text as a <p> element directly under <body>. Pick those up as lines and
- * remove them. The app itself never adds <p> elements to <body>.
- */
-function initClipboardInserter() {
-  let seen = false;
-  const observer = new MutationObserver((mutations) => {
-    for (const m of mutations) {
-      for (const node of m.addedNodes) {
-        if (node.nodeType !== Node.ELEMENT_NODE || node.tagName !== 'P' || node.parentNode !== document.body) continue;
-        const text = node.textContent || '';
-        node.remove();
-        if (!text.trim()) continue;
-        if (!seen) {
-          seen = true;
-          app.toast('Receiving lines from the Clipboard Inserter extension.');
-        }
-        addLine(text);
-      }
-    }
-  });
-  observer.observe(document.body, { childList: true });
-}
-
 /* ---- VN init ---- */
 
 function initVnReader() {
@@ -591,21 +538,10 @@ function initVnReader() {
     app.settings.clipboardPoll = clipToggle.checked;
     app.saveSettings();
   });
-  if (IS_FIREFOX) {
-    clipToggle.checked = false;
-    clipToggle.disabled = true;
-    clipToggle.closest('label').classList.add('unavailable');
-    clipToggle.closest('label').title = FIREFOX_CLIPBOARD_MSG;
-    if (app.settings.clipboardPoll) {
-      app.settings.clipboardPoll = false;
-      app.saveSettings();
-    }
-  } else if (app.settings.clipboardPoll) {
+  if (app.settings.clipboardPoll) {
     clipToggle.checked = true;
     startClipboardPolling();
   }
-
-  initClipboardInserter();
 
   const wsToggle = document.getElementById('vn-ws-toggle');
   wsToggle.checked = !!app.settings.wsEnabled;
