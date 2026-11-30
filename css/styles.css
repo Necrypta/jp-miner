@@ -359,6 +359,16 @@ input[type="file"] { max-width: 100%; color: var(--text-muted); }
   transform-origin: 0% 0%;
   cursor: text;
 }
+.textLayer .pdf-vert {
+  writing-mode: vertical-rl;
+  text-orientation: mixed;
+  text-underline-position: right;
+}
+.textLayer .endOfContent {
+  position: absolute; inset: 100% 0 0; z-index: -1;
+  cursor: default; user-select: none; -webkit-user-select: none;
+}
+.textLayer.selecting .endOfContent { top: 0; }
 .textLayer .pdf-item ::selection,
 .textLayer .pdf-item::selection { background: rgba(0, 100, 255, 0.3); color: transparent; }
 .textLayer .tok { cursor: pointer; border-radius: 0; }

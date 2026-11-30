@@ -3,7 +3,7 @@
 A no-build, static web app for mining Japanese words and sentences from visual novels and PDFs. It replaces mouse-over dictionary extensions such as Yomitan and Nazeka, and works in desktop browsers and on tablets.
 
 - **VN Reader**: texthooker log fed by Textractor (clipboard polling or WebSocket), manual paste, a regex cleaner, and sample lines for testing.
-- **PDF Ebook**: renders local PDFs with PDF.js and a tokenized, clickable text layer. A *Text view* option shows the page as reflowed text, which is easier to use on tablets and with vertical-text PDFs.
+- **PDF Ebook**: renders local PDFs with PDF.js and a tokenized, clickable text layer. Vertical (tategaki) pages work too: the text layer follows the columns for tapping, Shift+hover and drag-selection. A *Text view* option shows the page as reflowed text, which is easier to use on small tablets.
 - **Unknown words and 1T sentences**: kuromoji.js tokenizes and lemmatizes each line on the client. Nouns, verbs, adjectives and adverbs are checked against your known words; particles, punctuation and proper nouns (`固有名詞`: names and places) are skipped. Unknown words are underlined. A sentence with exactly one unknown word (**1T**) is highlighted, and that word is emphasized.
 - **Dictionary popup**: tap or click a word. On desktop you can also hover a word and press Shift, or hold Shift and move across words. Lookups use an offline IndexedDB dictionary first and fall back to Jisho online. Tick any number of definitions to put on the card.
 - **Phrases**: expressions, idioms and proverbs from your dictionary (e.g. 過ぎたるは猶及ばざるが如し) are treated as one word. Clicking a word also offers the longest dictionary entry starting there. Select any text to look it up, and use **Save as phrase** to make it one unit from then on.
@@ -179,7 +179,9 @@ With no local match, the app queries `https://jisho.org/api/v1/search/words`. Ji
 
 ## 8. PDF mode
 
-Open a local `.pdf`. Pages render lazily, and the transparent text layer is tokenized so you can tap words. Tapping a word extracts the **full sentence**, even when it spans several PDF text runs or lines. **Text view** shows the extracted page text as reflowed, annotated text, which is better for small screens and vertical text. Scanned PDFs with no text layer need OCR first.
+Open a local `.pdf`. Pages render lazily, and the transparent text layer is tokenized so you can tap words. Tapping a word extracts the **full sentence**, even when it spans several PDF text runs or lines. **Text view** shows the extracted page text as reflowed, annotated text, which is better for small screens. Scanned PDFs with no text layer need OCR first.
+
+**Vertical text (縦書き)** is laid out as real vertical columns in the invisible text layer, so you can tap, Shift+hover and drag-select down a column (including kana). Both kinds of vertical PDF are handled: ones that use a vertical font (most publisher PDFs) and ones where each character is placed separately (many converted or OCR'd books). Drag down a column to select a phrase. The popup opens beside the column instead of over it.
 
 ---
 
