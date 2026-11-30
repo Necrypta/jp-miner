@@ -1042,8 +1042,11 @@ async function loadParts(entry) {
     entry.reading = analysis.tokens.map((t) => t.reading || katakanaToHiragana(t.surface)).join('');
   }
   const words = [];
+  const single = analysis.tokens.filter((t) => t.isContent).length === 1;
   for (const t of analysis.tokens) {
-    if (!t.isContent || t.base === entry.term || words.some((w) => w.base === t.base)) continue;
+    // The phrase itself isn't one of its parts — unless it is a single word
+    // missing from the dictionaries (悩み抜く), which is then split up.
+    if (!t.isContent || (t.base === entry.term && !single) || words.some((w) => w.base === t.base)) continue;
     words.push(t);
   }
   const parts = [];
@@ -1474,7 +1477,7 @@ function renderPhraseButtons(q) {
         hidePopup();
       },
     }));
-  } else if (q.selection) {
+  } else if (q.selection || custom) {
     buttons.push(el('button', {
       type: 'button',
       class: 'btn btn-ghost dp-phrase-btn',
@@ -1718,10 +1721,12 @@ export async function showPopup(query, anchor, rect) {
   let entries = res.entries;
   const text = query.base || query.surface;
   const saved = getCustomPhrase(text);
-  // Phrases made of several words have no dictionary entry: offer "My definition".
-  if (saved || query.selection || (query.phrase && !entries.length)) {
+  // Phrases made of several words, and words missing from the dictionaries
+  // (悩み抜く, shown as its parts), have no entry of their own: offer "My definition".
+  const missing = !query.selection && !query.phrase && (!entries.length || entries.every((e) => e.partOf));
+  if (saved || query.selection || (query.phrase && !entries.length) || missing) {
     const custom = makeCustomEntry(text, saved, query.reading);
-    entries = saved && saved.definition ? [custom, ...entries] : [...entries, custom];
+    entries = (saved && saved.definition) || missing ? [custom, ...entries] : [...entries, custom];
   }
   Object.assign(popupState, { entries, source: res.source, error: res.error || '', loading: false });
   // Start with the dictionary chosen last time if it has results, else the highest-priority one.
