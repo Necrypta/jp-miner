@@ -4,7 +4,7 @@
 
 import { katakanaToHiragana, hiraganaToKatakana, setPhrases, setDictionaryTerms, hasDictionaryTerm, analyzeSentenceAsync } from './tokenizer.js';
 import { deinflect, termsToTry, posAllowsType } from './deinflect.js';
-import { addMinedNote, queueCsv, capReached, addLocalKnown, unmarkKnown, isLocallyKnown, isKnownFromAnki } from './anki.js';
+import { addMinedNote, queueCsv, capReached, addLocalKnown, markUnknown } from './anki.js';
 import { listZipEntries, readZipEntryText } from './zip.js';
 
 const DB_NAME = 'jpminer-dict';
@@ -1234,34 +1234,44 @@ function knownForms(q, entry) {
   return [...new Set([entry && entry.term, q.base].filter(Boolean))];
 }
 
-/** "Mark known" / "Unmark known" / "Known (in Anki)" toggle for the current entry. */
+/**
+ * Whether the word is currently shown as unknown (underlined). Uses the
+ * clicked token when the entry is that word, so non-content words (particles,
+ * grammar) count as "not underlined" too.
+ */
+function isShownUnknown(forms) {
+  const a = popupState.anchor;
+  if (a && a.isConnected && forms.some((f) => f === a.dataset.base || f === a.dataset.surface)) {
+    return a.classList.contains('tok-unknown');
+  }
+  return !forms.some((f) => app.knownWords.has(f));
+}
+
+/** "Mark known" for underlined words, "Make unknown" for everything else. */
 function renderMarkKnownButton(q, entry) {
   const forms = knownForms(q, entry);
   if (!forms.length) return null;
-  if (forms.some(isKnownFromAnki)) {
-    return el('button', { type: 'button', class: 'btn btn-ghost dp-phrase-btn', text: 'Known (in Anki)', title: 'This word is in your Known Words Source decks', disabled: true });
-  }
-  if (forms.some(isLocallyKnown)) {
+  if (isShownUnknown(forms)) {
     return el('button', {
       type: 'button',
-      class: 'btn btn-ghost dp-phrase-btn',
-      text: 'Unmark known',
-      title: 'Remove your "known" mark from this word',
+      class: 'btn btn-ghost dp-phrase-btn dp-mark-known',
+      text: 'Mark known',
+      title: 'Treat this word as known, even though it is not in your Known Words Source decks',
       onclick: () => {
-        unmarkKnown(...forms, q.surface);
-        app.toast(`「${forms[0]}」 is no longer marked known.`);
+        addLocalKnown(...forms);
+        app.toast(`Marked 「${forms[0]}」 as known.`, 'success');
         hidePopup();
       },
     });
   }
   return el('button', {
     type: 'button',
-    class: 'btn btn-ghost dp-phrase-btn dp-mark-known',
-    text: 'Mark known',
-    title: 'Treat this word as known, even though it is not in your Known Words Source decks',
+    class: 'btn btn-ghost dp-phrase-btn dp-mark-unknown',
+    text: 'Make unknown',
+    title: 'Underline this word as unknown, even if it is in your Known Words Source decks or is normally skipped',
     onclick: () => {
-      addLocalKnown(...forms);
-      app.toast(`Marked 「${forms[0]}」 as known.`, 'success');
+      markUnknown(...forms);
+      app.toast(`「${forms[0]}」 is now treated as unknown.`);
       hidePopup();
     },
   });
@@ -1307,11 +1317,9 @@ function renderPhraseWords(text) {
   const chips = el('div', { class: 'dp-words-chips' });
   box.appendChild(chips);
   const paint = (chip, word) => {
-    const anki = isKnownFromAnki(word);
-    const known = anki || isLocallyKnown(word) || app.knownWords.has(word);
+    const known = app.knownWords.has(word);
     chip.classList.toggle('known', known);
-    chip.disabled = anki;
-    chip.title = anki ? 'Known (in Anki)' : (known ? 'Marked known — tap to unmark' : 'Unknown — tap to mark known');
+    chip.title = known ? 'Known — tap to make unknown' : 'Unknown — tap to mark known';
   };
   wordsFor(text).then((words) => {
     chips.textContent = '';
@@ -1321,7 +1329,7 @@ function renderPhraseWords(text) {
     for (const w of words) {
       const chip = el('button', { type: 'button', class: 'dp-word-chip', lang: 'ja', text: w });
       chip.addEventListener('click', () => {
-        if (isLocallyKnown(w)) unmarkKnown(w); else addLocalKnown(w);
+        if (app.knownWords.has(w)) markUnknown(w); else addLocalKnown(w);
         paint(chip, w);
       });
       paint(chip, w);

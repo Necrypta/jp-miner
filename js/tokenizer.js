@@ -306,6 +306,15 @@ export function hasDictionaryTerm(term) {
   return dictionaryTerms.has(term);
 }
 
+// Words the user explicitly marked unknown ("Make unknown"): always counted
+// as content words, whatever their part of speech.
+let forcedUnknown = new Set();
+
+/** Provide the set of words the user forced to be unknown. */
+export function setForcedUnknown(words) {
+  forcedUnknown = words instanceof Set ? words : new Set(words);
+}
+
 export function isProperNoun(tok) {
   return tok.pos === '名詞' && tok.pos_detail_1 === '固有名詞';
 }
@@ -325,11 +334,15 @@ function isJunkToken(tok) {
 
 /** True for content words (nouns, verbs, adjectives, adverbs) that can be mining targets. */
 export function isContentWord(tok) {
-  if (!CONTENT_POS.has(tok.pos)) return false;
   if (NON_WORD_RE.test(tok.surface_form)) return false;
+  if (forcedUnknown.size && wordForms(tok).some((f) => forcedUnknown.has(f))) return true;
+  if (!CONTENT_POS.has(tok.pos)) return false;
   if (isJunkToken(tok)) return false;
   if (tok.pos === '名詞') {
-    if (EXCLUDED_NOUN_DETAIL.has(tok.pos_detail_1)) return false;
+    // Suffixes and dependent nouns written in kana are grammar (さん, こと,
+    // の); in kanji they are vocabulary worth learning (歳, 頃, 様, 事).
+    const kanjiSuffix = (tok.pos_detail_1 === '接尾' || tok.pos_detail_1 === '非自立') && HAS_KANJI_RE.test(tok.surface_form);
+    if (EXCLUDED_NOUN_DETAIL.has(tok.pos_detail_1) && !kanjiSuffix) return false;
     // Pronouns: 俺 / 彼女 / 貴方 are words to learn; これ / それ / なん are grammar.
     if (tok.pos_detail_1 === '代名詞' && !HAS_KANJI_RE.test(tok.surface_form)) return false;
     if (tok.pos_detail_1 === '固有名詞') {

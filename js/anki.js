@@ -2,10 +2,11 @@
 // AnkiConnect client (deck/model/field discovery, known-word sync, daily cap,
 // note export, triage helpers) and the offline CSV queue.
 
-import { normalizeHeadwords, stripHtml } from './tokenizer.js';
+import { normalizeHeadwords, stripHtml, setForcedUnknown } from './tokenizer.js';
 
 const KNOWN_CACHE_KEY = 'jpminer.knownWords';
 const LOCAL_KNOWN_KEY = 'jpminer.localKnown';
+const LOCAL_UNKNOWN_KEY = 'jpminer.localUnknown';
 const QUEUE_KEY = 'jpminer.csvQueue';
 
 const WORD_FIELD_PRIORITY = ['front', 'expression', 'word', 'vocab', 'vocabkanji', 'vocabulary', 'term', 'japanese', 'kanji', 'target'];
@@ -17,6 +18,7 @@ let connected = false;
 let todayCount = 0;
 let ankiWords = new Set();
 let localKnown = new Set();
+let localUnknown = new Set(); // "Make unknown": overrides Anki and local known marks
 let currentFields = [];
 let countTimer = null;
 let syncing = false;
@@ -206,6 +208,8 @@ function rebuildKnown() {
   app.knownWords.clear();
   for (const w of ankiWords) app.knownWords.add(w);
   for (const w of localKnown) app.knownWords.add(w);
+  for (const w of localUnknown) app.knownWords.delete(w);
+  setForcedUnknown(localUnknown);
   if (ui.knownCount) ui.knownCount.textContent = String(app.knownWords.size);
   app.emit('known-changed');
 }
@@ -215,11 +219,40 @@ export function addLocalKnown(...words) {
   let changed = false;
   for (const w of words) {
     if (!w) continue;
-    if (!localKnown.has(w)) { localKnown.add(w); changed = true; }
+    if (localUnknown.delete(w)) changed = true;
+    // Words already known from Anki only needed the unknown mark removed.
+    if (!localKnown.has(w) && !ankiWords.has(w)) { localKnown.add(w); changed = true; }
   }
   if (!changed) return;
-  saveJSON(LOCAL_KNOWN_KEY, [...localKnown]);
+  saveLocalMarks();
   rebuildKnown();
+}
+
+/** Mark words as unknown (persisted; overrides Anki decks and "known" marks). */
+export function markUnknown(...words) {
+  let changed = false;
+  for (const w of words) {
+    if (!w) continue;
+    if (localKnown.delete(w)) changed = true;
+    if (!localUnknown.has(w)) { localUnknown.add(w); changed = true; }
+  }
+  if (!changed) return;
+  saveLocalMarks();
+  rebuildKnown();
+}
+
+/** Remove any mark (known or unknown) the user put on these words. */
+export function clearMarks(...words) {
+  let changed = false;
+  for (const w of words) if (localKnown.delete(w) | localUnknown.delete(w)) changed = true;
+  if (!changed) return;
+  saveLocalMarks();
+  rebuildKnown();
+}
+
+function saveLocalMarks() {
+  saveJSON(LOCAL_KNOWN_KEY, [...localKnown]);
+  saveJSON(LOCAL_UNKNOWN_KEY, [...localUnknown]);
 }
 
 /** Remove words from the local "marked known" list only (Anki-derived words stay known). */
@@ -246,34 +279,41 @@ export function getLocalKnown() {
 
 export function clearLocalKnown() {
   localKnown = new Set();
-  saveJSON(LOCAL_KNOWN_KEY, []);
+  localUnknown = new Set();
+  saveLocalMarks();
   rebuildKnown();
 }
 
-/** Settings list of words marked known by hand. */
+/** Settings list of words marked known or unknown by hand, newest first. */
 function renderMarkedList() {
   if (!ui.markedList) return;
-  const words = getLocalKnown();
-  ui.markedCount.textContent = String(words.length);
+  const marks = [
+    ...[...localUnknown].reverse().map((w) => ({ w, kind: 'unknown' })),
+    ...getLocalKnown().map((w) => ({ w, kind: 'known' })),
+  ];
+  ui.markedCount.textContent = String(marks.length);
   ui.markedList.textContent = '';
-  ui.markedClear.disabled = !words.length;
-  if (!words.length) {
-    ui.markedList.appendChild(Object.assign(document.createElement('li'), { className: 'muted small', textContent: 'Nothing marked yet. Use "Mark known" in the dictionary popup.' }));
+  ui.markedClear.disabled = !marks.length;
+  if (!marks.length) {
+    ui.markedList.appendChild(Object.assign(document.createElement('li'), { className: 'muted small', textContent: 'Nothing marked yet. Use "Mark known" or "Make unknown" in the dictionary popup.' }));
     return;
   }
-  for (const w of words) {
+  for (const { w, kind } of marks) {
     const li = document.createElement('li');
     const span = document.createElement('span');
     span.lang = 'ja';
     span.textContent = w;
+    const tag = document.createElement('span');
+    tag.className = `mark-tag mark-${kind}`;
+    tag.textContent = kind;
     const btn = document.createElement('button');
     btn.type = 'button';
     btn.className = 'icon-btn marked-remove';
-    btn.title = `Unmark 「${w}」`;
-    btn.setAttribute('aria-label', `Unmark ${w}`);
+    btn.title = `Remove the "${kind}" mark from 「${w}」`;
+    btn.setAttribute('aria-label', `Remove mark from ${w}`);
     btn.textContent = '✕';
-    btn.addEventListener('click', () => unmarkKnown(w));
-    li.append(span, btn);
+    btn.addEventListener('click', () => clearMarks(w));
+    li.append(span, tag, btn);
     ui.markedList.appendChild(li);
   }
 }
@@ -281,7 +321,7 @@ function renderMarkedList() {
 /** Remove a word from both the Anki-derived and local known sets. */
 export function forgetKnown(...words) {
   for (const w of words) { ankiWords.delete(w); localKnown.delete(w); }
-  saveJSON(LOCAL_KNOWN_KEY, [...localKnown]);
+  saveLocalMarks();
   saveJSON(KNOWN_CACHE_KEY, [...ankiWords]);
   rebuildKnown();
 }
@@ -583,6 +623,8 @@ export async function addMinedNote(entry) {
   if (!id) throw new Error('AnkiConnect did not return a note id.');
   ankiWords.add(entry.word);
   if (entry.base) ankiWords.add(entry.base);
+  // Mined words become known even if they had been marked unknown.
+  if (localUnknown.delete(entry.word) | localUnknown.delete(entry.base)) saveLocalMarks();
   saveJSON(KNOWN_CACHE_KEY, [...ankiWords]);
   rebuildKnown();
   todayCount += 1;
@@ -740,6 +782,7 @@ export function initAnki(appCtx) {
   // Restore cached state so the reader works before (or without) Anki.
   ankiWords = new Set(loadJSON(KNOWN_CACHE_KEY, []));
   localKnown = new Set(loadJSON(LOCAL_KNOWN_KEY, []));
+  localUnknown = new Set(loadJSON(LOCAL_UNKNOWN_KEY, []));
   ui.url.value = s.ankiUrl;
   ui.cap.value = s.dailyCap;
   ui.excludeSuspended.checked = !!s.knownExcludeSuspended;
@@ -758,7 +801,7 @@ export function initAnki(appCtx) {
   fillSelect(ui.fieldSent, s.fieldSent ? [s.fieldSent] : [], s.fieldSent, '(none)');
   app.on('known-changed', renderMarkedList);
   ui.markedClear.addEventListener('click', () => {
-    if (confirm('Unmark all words you marked as known by hand?')) clearLocalKnown();
+    if (confirm('Remove all known/unknown marks you set by hand?')) clearLocalKnown();
   });
   rebuildKnown();
   updateBadge();

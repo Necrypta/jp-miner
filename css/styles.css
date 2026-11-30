@@ -586,6 +586,9 @@ input[type="file"] { max-width: 100%; color: var(--text-muted); }
 .marked-list li { display: inline-flex; align-items: center; gap: 2px; padding: 2px 2px 2px 10px; border: 1px solid var(--border); border-radius: 999px; background: var(--bg-elev-2); font-family: var(--font-jp); }
 .marked-list li.muted { border: 0; background: none; padding: 0; font-family: var(--font-ui); }
 .marked-remove { width: 28px; min-height: 28px; font-size: 0.8rem; }
+.mark-tag { font: 600 0.68rem var(--font-ui); text-transform: uppercase; letter-spacing: 0.03em; padding: 1px 6px; border-radius: 999px; margin-left: 4px; }
+.mark-known { color: var(--text-muted); background: var(--bg-elev); }
+.mark-unknown { color: #fff; background: rgba(230, 110, 20, 0.9); }
 
 /* Help boxes */
 .help-box { border: 1px solid var(--border); border-radius: var(--radius); padding: 4px 12px 10px; background: var(--bg); font-size: 0.85rem; }
