@@ -532,6 +532,22 @@ function stemVerbBase(t) {
   return '';
 }
 
+// Conjugation tail that belongs to the preceding verb/adjective for display
+// and lookups (悩み抜い|て, 食べ|させ|られ|た, 読ん|で|い|た), like Yomitan's
+// deinflected match. Copulas and sentence-final forms stay separate.
+const TAIL_AUX = new Set(['た', 'ます', 'ない', 'ぬ', 'ん', 'う', 'よう', 'たい', 'れる', 'られる', 'せる', 'させる', 'まい', 'たがる']);
+const TAIL_PARTICLES = new Set(['て', 'で', 'ちゃ', 'じゃ', 'ば', 'たり', 'だり']);
+const TAIL_VERBS = new Set(['いる', 'おる', 'しまう', 'ちゃう', 'じゃう', 'ちまう', 'れる', 'られる', 'せる', 'させる', 'がる']);
+
+function isInflectionTail(t) {
+  const base = lemma(t);
+  if (t.pos === '助動詞') return TAIL_AUX.has(base);
+  if (t.pos === '助詞') return t.pos_detail_1 === '接続助詞' && TAIL_PARTICLES.has(t.surface_form);
+  if (t.pos === '動詞') return (t.pos_detail_1 === '非自立' || t.pos_detail_1 === '接尾') && TAIL_VERBS.has(base);
+  if (t.pos === '形容詞') return t.pos_detail_1 === '非自立' && base === 'ない';
+  return false;
+}
+
 function isKnownForms(forms, knownSet, exclude) {
   if (exclude && forms.some((f) => exclude.has(f))) return false;
   return forms.some((f) => knownSet.has(f));
@@ -602,7 +618,20 @@ function analyzeSpan(span, knownSet, exclude, noPhrases = false) {
       i = fix.end + 1;
       continue;
     }
-    const { t, surface, local } = items[i];
+    const { t, local } = items[i];
+    let { surface } = items[i];
+    let reading = t.reading && t.reading !== '*' ? katakanaToHiragana(t.reading) : '';
+    // Absorb the conjugation tail into verbs and adjectives.
+    let last = i;
+    if (t.pos === '動詞' || t.pos === '形容詞') {
+      while (last + 1 < items.length && isInflectionTail(items[last + 1].t)
+        && items[last + 1].local === items[last].local + items[last].surface.length) {
+        last += 1;
+        const x = items[last];
+        surface += x.surface;
+        if (reading) reading += x.t.reading && x.t.reading !== '*' ? katakanaToHiragana(x.t.reading) : katakanaToHiragana(x.surface);
+      }
+    }
     const content = isContentWord(t);
     const verbBase = stemVerbBase(t);
     const base = verbBase || lemma(t);
@@ -613,7 +642,7 @@ function analyzeSpan(span, knownSet, exclude, noPhrases = false) {
     tokens.push({
       surface,
       base,
-      reading: t.reading && t.reading !== '*' ? katakanaToHiragana(t.reading) : '',
+      reading,
       pos: verbBase ? '動詞' : t.pos,
       posDetail: t.pos_detail_1,
       start: span.start + local,
@@ -625,7 +654,7 @@ function analyzeSpan(span, knownSet, exclude, noPhrases = false) {
       clickable: isClickable(t),
       isTarget: false,
     });
-    i += 1;
+    i = last + 1;
   }
   const is1T = unknownLemmas.size === 1;
   if (is1T) for (const tk of tokens) if (tk.isUnknown) tk.isTarget = true;

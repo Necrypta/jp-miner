@@ -836,9 +836,63 @@ async function longestMatch(following, minLength) {
   return [];
 }
 
-export async function lookup({ base, surface, reading, following, exact = false }) {
+/**
+ * Split text that isn't a dictionary word (e.g. the compound 悩み抜いて when
+ * 悩み抜く is missing) into the longest dictionary words it contains, left to
+ * right: 悩み + 抜いて→抜く. Single kana (particles, endings) are skipped.
+ * @returns {Promise<Array<{text:string, entries:Array<object>}>>}
+ */
+async function splitWords(text) {
+  if (!localCount || !text) return [];
+  const out = [];
+  let pos = 0;
+  while (pos < text.length) {
+    const rest = text.slice(pos, pos + LONGEST_MATCH_CHARS);
+    let found = null;
+    for (let len = rest.length; len >= 1 && !found; len--) {
+      const prefix = rest.slice(0, len);
+      if (len === 1 && KANA_ONLY_TEXT.test(prefix)) break;
+      for (const cand of deinflect(prefix)) {
+        for (const term of termsToTry(cand)) {
+          if (!hasDictionaryTerm(term)) continue;
+          const recs = await recordsFor(term, cand.type);
+          if (!recs.length) continue;
+          found = {
+            text: prefix,
+            entries: mergeEntries(recs).map((e) => ({
+              ...e,
+              deinflection: cand.reasons.length ? { from: prefix, reasons: cand.reasons } : null,
+            })),
+          };
+          break;
+        }
+        if (found) break;
+      }
+    }
+    if (found) {
+      out.push(found);
+      pos += found.text.length;
+    } else {
+      pos += 1;
+    }
+  }
+  return out;
+}
+
+/** Entries for the dictionary words inside a word missing from the dictionaries. */
+async function partEntries(text) {
+  const parts = await splitWords(text);
+  if (parts.length < 2) return [];
+  const entries = [];
+  for (const part of parts) {
+    for (const e of part.entries.slice(0, 3)) entries.push({ ...e, partOf: text, partText: part.text });
+  }
+  return entries;
+}
+
+export async function lookup({ base, surface, reading, following, exact = false, parts: allowParts = !exact }) {
   const prefs = dictPrefs();
-  const key = [base, surface, reading, following ? following.slice(0, LONGEST_MATCH_CHARS) : '', exact ? 'x' : '', prefs.order.join(','), [...prefs.disabled].join(',')].join('#');
+  const key = [base, surface, reading, following ? following.slice(0, LONGEST_MATCH_CHARS) : '', exact ? 'x' : '', allowParts ? 'p' : '', prefs.order.join(','), [...prefs.disabled].join(',')].join('#');
   if (lookupCache.has(key)) return lookupCache.get(key);
   let result = { entries: [], source: '' };
   try {
@@ -850,21 +904,33 @@ export async function lookup({ base, surface, reading, following, exact = false 
   } catch (err) {
     console.warn('Local lookup failed', err);
   }
+  // Not in the dictionaries: offer the words it is made of (悩み抜く → 悩み, 抜く).
+  let parts = [];
+  if (!result.entries.length && allowParts) {
+    try {
+      parts = await partEntries(surface || base);
+    } catch (err) {
+      console.warn('Splitting into words failed', err);
+    }
+  }
   if (!result.entries.length && app.settings.onlineFallback) {
     try {
       let online = await jishoLookup(base || surface);
       if (!online.length && surface && surface !== base) online = await jishoLookup(surface);
-      if (exact) {
+      if (exact || parts.length) {
         // Jisho search returns the words inside a phrase; only an exact match is the phrase itself.
         const wanted = new Set([base, surface, base && katakanaToHiragana(base)].filter(Boolean));
         online = online.filter((e) => wanted.has(e.term) || wanted.has(e.reading));
       }
-      result = { entries: online, source: 'jisho.org' };
+      if (online.length || !parts.length) result = { entries: online, source: 'jisho.org' };
     } catch (err) {
-      result = { entries: [], source: 'jisho.org', error: `Online lookup failed: ${err.message}` };
-      return result; // don't cache failures
+      if (!parts.length) {
+        result = { entries: [], source: 'jisho.org', error: `Online lookup failed: ${err.message}` };
+        return result; // don't cache failures
+      }
     }
   }
+  if (!result.entries.length && parts.length) result = { entries: parts, source: 'Local dictionary' };
   lookupCache.set(key, result);
   if (lookupCache.size > 500) lookupCache.delete(lookupCache.keys().next().value);
   return result;
@@ -928,7 +994,7 @@ export function buildSentenceHtml(sentence, surface) {
 function highlightText() {
   const q = popupState.query;
   const entry = popupState.entries[popupState.entryIdx];
-  return (entry && entry.matched) || q.surface;
+  return (entry && (entry.matched || entry.partText)) || q.surface;
 }
 
 /* ---- "My definition" entries for custom phrases ---- */
@@ -983,9 +1049,14 @@ async function loadParts(entry) {
   const parts = [];
   for (const t of words.slice(0, 8)) {
     try {
-      const res = await lookup({ base: t.base, surface: t.surface, reading: t.reading, exact: true });
-      const e = res.entries[0];
-      if (e && !parts.some((x) => x.term === e.term)) parts.push({ term: e.term, reading: e.reading, senses: e.senses.slice(0, 3), checked: new Set([0]) });
+      const res = await lookup({ base: t.base, surface: t.surface, reading: t.reading, exact: true, parts: true });
+      // A word missing from the dictionaries comes back as its parts: one entry each.
+      const picks = res.entries[0] && res.entries[0].partOf
+        ? res.entries.filter((e, i, all) => all.findIndex((x) => x.partText === e.partText) === i)
+        : res.entries.slice(0, 1);
+      for (const e of picks) {
+        if (e && !parts.some((x) => x.term === e.term)) parts.push({ term: e.term, reading: e.reading, senses: e.senses.slice(0, 3), checked: new Set([0]) });
+      }
     } catch { /* skip */ }
   }
   entry.parts = parts;
@@ -1081,7 +1152,7 @@ function currentPayload() {
   const word = entry ? entry.term : (q.base || q.surface);
   return {
     word,
-    base: entry && entry.matched ? entry.term : q.base,
+    base: entry && (entry.matched || entry.partOf) ? entry.term : q.base,
     reading: entry ? entry.reading : (q.reading || ''),
     definition: buildDefinitionHtml(entry, popupState.selected),
     sentence: buildSentenceHtml(currentSentence(), highlightText()),
@@ -1231,6 +1302,8 @@ function renderSenses(entry, onSelectionChange) {
 /** Spellings to mark for the current entry/query (dictionary form + what was clicked). */
 function knownForms(q, entry) {
   if (entry && entry.custom) return [entry.term];
+  // A part of a missing compound: the button is about the compound itself.
+  if (entry && entry.partOf) return [q.base || q.surface];
   return [...new Set([entry && entry.term, q.base].filter(Boolean))];
 }
 
@@ -1247,6 +1320,21 @@ function isShownUnknown(forms) {
   return !forms.some((f) => app.knownWords.has(f));
 }
 
+/**
+ * Forms to mark: the entry, plus — for a selection or custom phrase that is
+ * really one word (悩み抜い) — that word's dictionary form, so the underline
+ * changes too.
+ */
+async function markForms(q, entry, forms) {
+  if (!(q.selection || (entry && entry.custom))) return forms;
+  try {
+    const analysis = await analyzeSentenceAsync(forms[0], app.knownWords, { noPhrases: true });
+    const content = analysis.tokens.filter((t) => t.isContent);
+    if (content.length === 1) return [...new Set([...forms, content[0].base])];
+  } catch { /* keep forms */ }
+  return forms;
+}
+
 /** "Mark known" for underlined words, "Make unknown" for everything else. */
 function renderMarkKnownButton(q, entry) {
   const forms = knownForms(q, entry);
@@ -1257,8 +1345,8 @@ function renderMarkKnownButton(q, entry) {
       class: 'btn btn-ghost dp-phrase-btn dp-mark-known',
       text: 'Mark known',
       title: 'Treat this word as known, even though it is not in your Known Words Source decks',
-      onclick: () => {
-        addLocalKnown(...forms);
+      onclick: async () => {
+        addLocalKnown(...await markForms(q, entry, forms));
         app.toast(`Marked 「${forms[0]}」 as known.`, 'success');
         hidePopup();
       },
@@ -1269,8 +1357,8 @@ function renderMarkKnownButton(q, entry) {
     class: 'btn btn-ghost dp-phrase-btn dp-mark-unknown',
     text: 'Make unknown',
     title: 'Underline this word as unknown, even if it is in your Known Words Source decks or is normally skipped',
-    onclick: () => {
-      markUnknown(...forms);
+    onclick: async () => {
+      markUnknown(...await markForms(q, entry, forms));
       app.toast(`「${forms[0]}」 is now treated as unknown.`);
       hidePopup();
     },
@@ -1417,7 +1505,10 @@ function renderPopup() {
     el('div', { class: 'dp-word', lang: 'ja', text: entry ? entry.term : (q.base || q.surface) }),
     (entry && !entry.custom && entry.reading && entry.reading !== entry.term) || (!entry && q.reading && q.reading !== q.base)
       ? el('div', { class: 'dp-reading', lang: 'ja', text: entry ? entry.reading : q.reading }) : null,
-    entry && entry.deinflection
+    entry && entry.partOf
+      ? el('div', { class: 'dp-deinflect dp-part-note', lang: 'ja', text: `「${entry.partOf}」 isn't in your dictionaries · part: ${entry.partText}${entry.partText !== entry.term ? ` → ${entry.term}` : ''}` })
+      : null,
+    entry && entry.deinflection && !entry.partOf
       ? el('div', { class: 'dp-deinflect', lang: 'ja', text: `${entry.deinflection.from} → ${entry.term} · ${entry.deinflection.reasons.join(' · ')}` })
       : null,
     el('div', { class: 'dp-source' }, [
@@ -1706,6 +1797,17 @@ function lookupSelection() {
   if (text.length < SELECTION_MIN || text.length > SELECTION_MAX) return;
   if (!/[\u3040-\u30ff\u3400-\u9fff々〆ヵヶ]/.test(text)) return;
   if (isPopupOpen() && popupState.query && popupState.query.selection && popupState.query.base === text) return;
+  // Selecting exactly one word (e.g. 悩み抜いて) is the same as clicking it.
+  let startNode = range.startContainer.nodeType === Node.ELEMENT_NODE
+    ? range.startContainer.childNodes[range.startOffset] || range.startContainer
+    : range.startContainer;
+  if (startNode.nodeType !== Node.ELEMENT_NODE) startNode = startNode.parentElement;
+  const tokEl = startNode ? startNode.closest('.tok') : null;
+  if (tokEl && (tokEl.dataset.surface === text || tokEl.dataset.base === text)) {
+    if (popupState.anchor === tokEl && isPopupOpen()) return;
+    showPopup(tokenQuery(tokEl), tokEl);
+    return;
+  }
   const rect = range.getBoundingClientRect();
   showPopup({ base: text, surface: text, reading: '', sentence: sentenceForRange(range, text), following: '', selection: true }, null, rect);
 }
