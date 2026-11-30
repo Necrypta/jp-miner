@@ -136,11 +136,11 @@
     <details class="settings-group" open>
       <summary>Display</summary>
       <label class="field">
-        <span>Font size <output id="out-font-size">24px</output></span>
+        <span class="field-row">Font size <output id="out-font-size">24px</output></span>
         <input type="range" id="set-font-size" min="14" max="48" step="1">
       </label>
       <label class="field">
-        <span>Line height <output id="out-line-height">1.8</output></span>
+        <span class="field-row">Line height <output id="out-line-height">1.8</output></span>
         <input type="range" id="set-line-height" min="1.2" max="3" step="0.1">
       </label>
       <label class="check">
@@ -197,11 +197,15 @@
 
     <details class="settings-group" open>
       <summary>Dictionary</summary>
-      <label class="field">
-        <span>Load local dictionary (Yomitan <code>term_bank_*.json</code> or JMdict JSON)</span>
-        <input type="file" id="dict-files" accept=".json,application/json" multiple>
+      <p class="field-help">Import a Yomitan dictionary <strong>.zip</strong> (e.g. Jitendex, JMdict for Yomitan) or JSON files (<code>term_bank_*.json</code>, JMdict JSON). Entries are stored in this browser for instant offline lookups.</p>
+      <label id="dict-drop" class="drop-zone">
+        <input type="file" id="dict-files" accept=".zip,.json,application/zip,application/x-zip-compressed,application/json" multiple>
+        <span class="drop-title">Choose dictionary files…</span>
+        <span class="drop-sub">or drop .zip / .json files here</span>
       </label>
+      <div id="dict-progress" class="progress" hidden><div></div></div>
       <p id="dict-status" class="muted small">No local dictionary loaded.</p>
+      <ul id="dict-list" class="dict-list"></ul>
       <div class="btn-row">
         <button type="button" id="dict-clear" class="btn btn-ghost">Clear local dictionary</button>
       </div>
