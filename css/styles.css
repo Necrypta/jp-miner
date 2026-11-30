@@ -481,6 +481,20 @@ input[type="file"] { max-width: 100%; color: var(--text-muted); }
 .dict-popup .dp-part { border-top: 1px solid var(--border); padding-top: 4px; }
 .dict-popup .dp-part-word { font-family: var(--font-jp); font-weight: 600; }
 .dict-popup .dp-part .dp-senses { margin: 2px 0 6px; }
+.dict-popup .dp-words { margin: 4px 0 8px; }
+.dict-popup .dp-words-title { display: block; font-size: 0.75rem; color: var(--text-muted); text-transform: uppercase; letter-spacing: 0.05em; margin-bottom: 4px; }
+.dict-popup .dp-words-chips { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.dict-popup .dp-word-chip {
+  appearance: none; font: inherit; font-family: var(--font-jp); cursor: pointer;
+  min-height: 32px; padding: 2px 10px; border-radius: 999px;
+  border: 1px dashed var(--unknown-line); background: transparent; color: var(--text);
+}
+.dict-popup .dp-word-chip.known { border-style: solid; border-color: var(--success); color: var(--success); }
+.dict-popup .dp-word-chip.known::after { content: " ✓"; }
+.dict-popup .dp-word-chip:disabled { cursor: default; opacity: 0.8; }
+.dict-popup .dp-words-all { appearance: none; border: 0; background: none; color: var(--accent); font: inherit; font-size: 0.85rem; cursor: pointer; text-decoration: underline; min-height: 32px; }
+.dict-popup .dp-mark-parts { min-height: 32px; font-size: 0.88rem; margin-bottom: 6px; }
+@media (pointer: coarse) { .dict-popup .dp-word-chip { min-height: var(--touch); } }
 
 /* -------------------------------------------------------------------------
    Settings drawer
@@ -536,6 +550,12 @@ input[type="file"] { max-width: 100%; color: var(--text-muted); }
 .check-row.special + .check-row:not(.special) { border-top: 1px solid var(--border); margin-top: 4px; padding-top: 6px; }
 .check-row:has(input:disabled) { opacity: 0.5; }
 @media (pointer: coarse) { .check-row { min-height: var(--touch); } }
+
+/* Marked-known list */
+.marked-list { list-style: none; margin: 0 0 8px; padding: 0; max-height: 200px; overflow-y: auto; display: flex; flex-wrap: wrap; gap: 6px; }
+.marked-list li { display: inline-flex; align-items: center; gap: 2px; padding: 2px 2px 2px 10px; border: 1px solid var(--border); border-radius: 999px; background: var(--bg-elev-2); font-family: var(--font-jp); }
+.marked-list li.muted { border: 0; background: none; padding: 0; font-family: var(--font-ui); }
+.marked-remove { width: 28px; min-height: 28px; font-size: 0.8rem; }
 
 /* Help boxes */
 .help-box { border: 1px solid var(--border); border-radius: var(--radius); padding: 4px 12px 10px; background: var(--bg); font-size: 0.85rem; }

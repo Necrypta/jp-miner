@@ -153,6 +153,8 @@ With no local match, the app queries `https://jisho.org/api/v1/search/words`. Ji
   - Send to Anki and Queue CSV use that reading and definition.
   - If the dictionary does have an entry for the phrase, it is shown too, and **My definition** is an extra entry button.
   - Jisho results only count when they match the whole phrase.
+- **Mark known**: the popup's **Mark known** button treats a word as known even if it isn't in your Known Words Source decks. Its underline disappears everywhere, and 1T highlighting updates. Words you marked show **Unmark known**; words from your decks show **Known (in Anki)**. Marked words are listed under **Settings → AnkiConnect → Marked known by you**, where you can remove them. They're stored in this browser and kept across Anki syncs.
+- **Words inside a phrase**: for a selection, a phrase or a longer match, the popup lists the phrase's words as chips (dashed = unknown, ✓ = known). Tap a chip to mark or unmark that word, or use **Mark all known**. **Also mark its words as known when mining** (on by default, remembered) marks them automatically when you send or queue the phrase, so mining 花びらが静か also marks 花びら and 静か known.
 - **Several definitions**: the popup lists every sense with a checkbox. The first is ticked; tick any others, or use **All senses**. The card gets the ticked senses in dictionary order, numbered.
 
 ## 7. Texthooker (VN mode)

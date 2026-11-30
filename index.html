@@ -208,6 +208,12 @@
         <input type="number" id="set-daily-cap" min="1" max="999" step="1">
       </label>
       <p class="muted small">Known words: <strong id="known-count">0</strong></p>
+      <details class="help-box marked-box">
+        <summary>Marked known by you (<span id="marked-count">0</span>)</summary>
+        <p class="muted small">Words you marked with "Mark known" in the popup. They are stored in this browser and stay known across Anki syncs.</p>
+        <ul id="marked-list" class="marked-list"></ul>
+        <button type="button" id="marked-clear" class="btn btn-ghost">Clear all</button>
+      </details>
     </details>
 
     <details class="settings-group" open>

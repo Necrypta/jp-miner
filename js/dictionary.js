@@ -4,7 +4,7 @@
 
 import { katakanaToHiragana, hiraganaToKatakana, setPhrases, setDictionaryTerms, hasDictionaryTerm, analyzeSentenceAsync } from './tokenizer.js';
 import { deinflect, termsToTry } from './deinflect.js';
-import { addMinedNote, queueCsv, capReached } from './anki.js';
+import { addMinedNote, queueCsv, capReached, addLocalKnown, unmarkKnown, isLocallyKnown, isKnownFromAnki } from './anki.js';
 import { listZipEntries, readZipEntryText } from './zip.js';
 
 const DB_NAME = 'jpminer-dict';
@@ -1042,6 +1042,119 @@ function renderSenses(entry, onSelectionChange) {
   return { list, sync };
 }
 
+/* ---- Mark known ---- */
+
+/** Spellings to mark for the current entry/query (dictionary form + what was clicked). */
+function knownForms(q, entry) {
+  if (entry && entry.custom) return [entry.term];
+  return [...new Set([entry && entry.term, q.base].filter(Boolean))];
+}
+
+/** "Mark known" / "Unmark known" / "Known (in Anki)" toggle for the current entry. */
+function renderMarkKnownButton(q, entry) {
+  const forms = knownForms(q, entry);
+  if (!forms.length) return null;
+  if (forms.some(isKnownFromAnki)) {
+    return el('button', { type: 'button', class: 'btn btn-ghost dp-phrase-btn', text: 'Known (in Anki)', title: 'This word is in your Known Words Source decks', disabled: true });
+  }
+  if (forms.some(isLocallyKnown)) {
+    return el('button', {
+      type: 'button',
+      class: 'btn btn-ghost dp-phrase-btn',
+      text: 'Unmark known',
+      title: 'Remove your "known" mark from this word',
+      onclick: () => {
+        unmarkKnown(...forms, q.surface);
+        app.toast(`「${forms[0]}」 is no longer marked known.`);
+        hidePopup();
+      },
+    });
+  }
+  return el('button', {
+    type: 'button',
+    class: 'btn btn-ghost dp-phrase-btn dp-mark-known',
+    text: 'Mark known',
+    title: 'Treat this word as known, even though it is not in your Known Words Source decks',
+    onclick: () => {
+      addLocalKnown(...forms);
+      app.toast(`Marked 「${forms[0]}」 as known.`, 'success');
+      hidePopup();
+    },
+  });
+}
+
+/** After mining a phrase, mark its words known if the option is on. */
+async function markPhraseWordsAfterMining(text) {
+  if (!text || app.settings.markPhraseWordsOnMine === false) return;
+  const words = await wordsFor(text);
+  if (words.length) addLocalKnown(...words);
+}
+
+/** Whether the popup is about several words (a selection, a phrase or a longer match). */
+function multiWordText(q, entry) {
+  if (entry && entry.custom) return entry.term;
+  if (entry && entry.matched && entry.matched.length > (q.surface || '').length) return entry.matched;
+  if (q.selection || q.phrase) return q.base || q.surface;
+  return '';
+}
+
+/** Content words inside a phrase (the phrase itself is not merged back). */
+async function phraseWords(text) {
+  try {
+    const analysis = await analyzeSentenceAsync(text, app.knownWords, { noPhrases: true });
+    return [...new Set(analysis.tokens.filter((t) => t.isContent && t.base !== text).map((t) => t.base))];
+  } catch {
+    return [];
+  }
+}
+
+function wordsFor(text) {
+  if (popupState.phraseWords && popupState.phraseWords.text === text) return popupState.phraseWords.promise;
+  const promise = phraseWords(text);
+  popupState.phraseWords = { text, promise };
+  return promise;
+}
+
+/** Chips for the words inside a phrase; tap one to mark/unmark it known. */
+function renderPhraseWords(text) {
+  const box = el('div', { class: 'dp-words' }, el('span', { class: 'dp-words-title', text: 'Words in this phrase' }));
+  const chips = el('div', { class: 'dp-words-chips' });
+  box.appendChild(chips);
+  const paint = (chip, word) => {
+    const anki = isKnownFromAnki(word);
+    const known = anki || isLocallyKnown(word) || app.knownWords.has(word);
+    chip.classList.toggle('known', known);
+    chip.disabled = anki;
+    chip.title = anki ? 'Known (in Anki)' : (known ? 'Marked known — tap to unmark' : 'Unknown — tap to mark known');
+  };
+  wordsFor(text).then((words) => {
+    chips.textContent = '';
+    if (!words.length) { box.hidden = true; return; }
+    const all = [];
+    for (const w of words) {
+      const chip = el('button', { type: 'button', class: 'dp-word-chip', lang: 'ja', text: w });
+      chip.addEventListener('click', () => {
+        if (isLocallyKnown(w)) unmarkKnown(w); else addLocalKnown(w);
+        paint(chip, w);
+      });
+      paint(chip, w);
+      all.push([chip, w]);
+      chips.appendChild(chip);
+    }
+    chips.appendChild(el('button', {
+      type: 'button',
+      class: 'dp-words-all',
+      text: 'Mark all known',
+      onclick: () => {
+        addLocalKnown(...words);
+        for (const [chip, w] of all) paint(chip, w);
+      },
+    }));
+    positionPopup();
+  });
+  return box;
+}
+
 function renderPhraseButtons(q) {
   const text = q.base || q.surface;
   const entry = popupState.entries[popupState.entryIdx];
@@ -1175,6 +1288,7 @@ function renderPopup() {
       const payload = currentPayload();
       try {
         await addMinedNote(payload);
+        await markPhraseWordsAfterMining(multiText);
         app.toast(`Added 「${payload.word}」 to Anki.`, 'success');
         hidePopup();
       } catch (err) {
@@ -1193,6 +1307,7 @@ function renderPopup() {
       const payload = currentPayload();
       try {
         const n = queueCsv(payload);
+        markPhraseWordsAfterMining(multiText);
         app.toast(`Queued 「${payload.word}」 for CSV (${n} in queue).`, 'success');
         hidePopup();
       } catch (err) {
@@ -1200,11 +1315,23 @@ function renderPopup() {
       }
     },
   });
+  const multiText = popupState.loading ? '' : multiWordText(q, entry);
+  if (multiText) {
+    p.appendChild(renderPhraseWords(multiText));
+    p.appendChild(el('label', { class: 'check dp-mark-parts' }, [
+      el('input', {
+        type: 'checkbox',
+        checked: app.settings.markPhraseWordsOnMine !== false,
+        onchange: (e) => { app.settings.markPhraseWordsOnMine = e.target.checked; app.saveSettings(); },
+      }),
+      el('span', { text: 'Also mark its words as known when mining' }),
+    ]));
+  }
   const hint = el('p', { class: 'dp-hint', text: 'Select at least one definition.', hidden: true });
   p.appendChild(hint);
   p.appendChild(el('div', { class: 'dp-actions' }, [sendBtn, csvBtn]));
-  const phraseBtns = popupState.loading ? [] : renderPhraseButtons(q);
-  if (phraseBtns.length) p.appendChild(el('div', { class: 'dp-extra' }, phraseBtns));
+  const extraBtns = popupState.loading ? [] : [renderMarkKnownButton(q, entry), ...renderPhraseButtons(q)].filter(Boolean);
+  if (extraBtns.length) p.appendChild(el('div', { class: 'dp-extra' }, extraBtns));
   if (senses) senses.sync();
   positionPopup();
 }
@@ -1251,6 +1378,7 @@ export async function showPopup(query, anchor, rect) {
     entries: [],
     entryIdx: 0,
     selected: new Set([0]),
+    phraseWords: null,
     loading: true,
     error: '',
     source: '',
