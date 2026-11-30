@@ -23,9 +23,9 @@ const GODAN = [
 
 const RULES = [];
 
-/** Add a rule: text ending in `from` becomes `to`. */
-function rule(from, to, inTypes, outType, reason) {
-  RULES.push({ from, to, inTypes, outType, reason });
+/** Add a rule: text ending in `from` becomes `to`. Rare rules are tried last. */
+function rule(from, to, inTypes, outType, reason, rare = false) {
+  RULES.push({ from, to, inTypes, outType, reason, rare });
 }
 
 // --- Godan verbs ---------------------------------------------------------
@@ -50,6 +50,7 @@ for (const [u, i, a, e, o, te, ta] of GODAN) {
   rule(`${i}ながら`, u, [], 'v5', 'while (ながら)');
   rule(`${i}すぎる`, u, ['v1'], 'v5', 'too much (すぎる)');
   rule(`${i}なさい`, u, [], 'v5', 'polite imperative');
+  rule(i, u, [], 'v5', 'stem (連用形)');
 }
 // 行く is irregular: 行って / 行った, not 行いて.
 rule('行って', '行く', ['te'], 'v5', 'て-form');
@@ -78,6 +79,8 @@ rule('そう', 'る', [], 'v1', 'seemingly (そう)');
 rule('ながら', 'る', [], 'v1', 'while (ながら)');
 rule('すぎる', 'る', ['v1'], 'v1', 'too much (すぎる)');
 rule('なさい', 'る', [], 'v1', 'polite imperative');
+// Bare ichidan stems (食べ → 食べる, 見つめ → 見つめる), e.g. in compounds and 〜に行く.
+for (const k of 'えけげせぜてでねへべぺめれいきぎしじちぢにひびぴみり') rule(k, `${k}る`, [], 'v1', 'stem (連用形)');
 
 // --- 来る (kana and kanji) -----------------------------------------------
 for (const [k, base] of [['来', '来る'], ['', 'くる']]) {
@@ -99,6 +102,8 @@ for (const [k, base] of [['来', '来る'], ['', 'くる']]) {
 }
 
 // --- する ---------------------------------------------------------------
+rule('し', 'する', [], 'vs', 'stem (連用形)');
+rule('来', '来る', [], 'vk', 'stem (連用形)');
 rule('しない', 'する', ['adj'], 'vs', 'negative');
 rule('せず', 'する', [], 'vs', 'negative (ず)');
 rule('します', 'する', ['masu'], 'vs', 'polite');
@@ -127,7 +132,7 @@ rule('さ', 'い', [], 'adj', 'noun (さ)');
 rule('そう', 'い', [], 'adj', 'seemingly (そう)');
 rule('すぎる', 'い', ['v1'], 'adj', 'too much (すぎる)');
 rule('げ', 'い', [], 'adj', 'appearance (げ)');
-rule('き', 'い', [], 'adj', 'attributive (き)');
+rule('き', 'い', [], 'adj', 'attributive (き)', true);
 rule('なきゃ', 'ない', [], 'adj', 'must (なきゃ)');
 rule('なくちゃ', 'ない', [], 'adj', 'must (なくちゃ)');
 
@@ -185,7 +190,7 @@ const MAX_DEPTH = 4;
  * @returns {Array<{term:string, type:string|null, reasons:string[]}>} the text itself first
  */
 export function deinflect(text) {
-  const results = [{ term: text, type: null, reasons: [] }];
+  const results = [{ term: text, type: null, reasons: [], rare: false }];
   const seen = new Set([`${text}|`]);
   let frontier = results.slice();
   for (let depth = 0; depth < MAX_DEPTH && frontier.length; depth++) {
@@ -202,15 +207,16 @@ export function deinflect(text) {
         const key = `${term}|${r.outType}`;
         if (seen.has(key)) continue;
         seen.add(key);
-        const cand = { term, type: r.outType, reasons: [r.reason, ...cur.reasons] };
+        const cand = { term, type: r.outType, reasons: [r.reason, ...cur.reasons], rare: r.rare || !!cur.rare };
         results.push(cand);
         next.push(cand);
       }
     }
     frontier = next;
   }
-  // Intermediate forms (ます / て) aren't dictionary words.
-  return results.filter((c) => c.type !== 'masu' && c.type !== 'te');
+  // Intermediate forms (ます / て) aren't dictionary words. Rare readings go last.
+  const usable = results.filter((c) => c.type !== 'masu' && c.type !== 'te');
+  return [...usable.filter((c) => !c.rare), ...usable.filter((c) => c.rare)];
 }
 
 /** Coarse part of speech for a deinflected type. */
@@ -229,4 +235,30 @@ export function termsToTry(candidate) {
     return [candidate.term, candidate.term.slice(0, -2)];
   }
   return [candidate.term];
+}
+
+// Part-of-speech labels (JMdict codes, Jitendex/Jisho words, Japanese) per type.
+const TYPE_POS = {
+  adj: /^(adj-i|adj-ix|i-adjective|adjective \(keiyoushi\)|形容詞)/i,
+  v5: /^(v5|godan|godan verb|五段)/i,
+  v1: /^(v1|ichidan|ichidan verb|一段)/i,
+  vk: /^(vk|kuru verb|カ変)/i,
+  vs: /^(vs|suru verb|noun or participle which takes the aux\. verb suru|サ変)/i,
+};
+const ANY_POS = /^(n\b|n-|noun|adj|adv|v[0-9a-z]|verb|exp|pn|pronoun|prt|particle|int|interjection|conj|aux|ctr|counter|pref|suf|cop|godan|ichidan|形容|名詞|動詞|副詞)/i;
+
+/**
+ * Whether a dictionary entry can be the dictionary form for a deinflection
+ * type (e.g. キモく → キモい needs an i-adjective). Entries without any
+ * recognisable part-of-speech labels are accepted.
+ * @param {string[]} labels the entry's part-of-speech labels / tags
+ * @param {string|null} type deinflection type (null = no conjugation)
+ */
+export function posAllowsType(labels, type) {
+  if (!type) return true;
+  const re = TYPE_POS[type];
+  if (!re) return true;
+  const list = labels.map((l) => String(l).trim()).filter(Boolean);
+  if (!list.some((l) => ANY_POS.test(l))) return true;
+  return list.some((l) => re.test(l));
 }

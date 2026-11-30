@@ -127,6 +127,12 @@ Open **Settings → Dictionary** and choose files, or drop them onto the box. It
 - **JMdict JSON** in the [jmdict-simplified](https://github.com/scriptin/jmdict-simplified) format (`jmdict-eng-*.json`, with a top-level `words` array). The full file is over 100 MB; the `common` build is gentler on tablets.
 - Simple JSON arrays of `{ term, reading, glossary }` objects.
 
+**Several dictionaries**: every imported dictionary is listed under **Settings → Dictionary**.
+- Untick one to stop using it.
+- Use ↑ / ↓ to set the order: the top one is shown first.
+- When a word has entries in several dictionaries, the popup shows a chip per dictionary (plus **All**) so you can switch between them. Your last choice is remembered.
+- Loose `term_bank_*.json` files selected together with their `index.json` are grouped under the dictionary's title.
+
 Entries are stored in IndexedDB in this browser. Lookups stay instant and work offline after one import per device. Large dictionaries take a minute or two to import; a progress bar shows how far along it is. Importing the same dictionary twice is refused; use **Clear local dictionary** first to re-import. Zip import needs a browser with `DecompressionStream`: Chrome/Edge 80+, Firefox 113+ or Safari 16.4+.
 
 ### Online fallback
@@ -139,6 +145,8 @@ With no local match, the app queries `https://jisho.org/api/v1/search/words`. Ji
 - kuromoji (IPADIC) splits the text into words. Nouns, verbs, adjectives and adverbs count as words to learn.
 - **Not counted:** particles, grammar words (する, ある, いる, ない…), numbers, symbols, and names of people, places and organisations. Kana-only pronouns (これ, それ, なん…) are skipped; pronouns written with kanji (俺, 彼女, 貴方) count.
 - **Junk filtering:** pieces kuromoji can't analyse, such as ぁん in うわぁん or a stray く, are never underlined.
+- **Verb stems:** IPADIC sometimes tags a verb stem as a noun (咲き in 咲き散る). With a local dictionary loaded, such a stem is read as its verb (咲く) for known-word checks and lookups.
+- **Popup order:** the text as written and its dictionary form come first, then conjugation guesses whose part of speech fits (a verb guess must be a verb entry). Homophones by reading are only shown for text written in kana.
 - **Dictionary-guided fixes:** IPADIC lacks slang and many newer words, so キモく comes out as キモ (liver) + く. With a local dictionary loaded, the app joins such pieces, converts them to dictionary form (deinflection, like Yomitan and Nazeka: キモく → キモい) and treats the result as one word if the dictionary has it. Clicking a word also tries the longest dictionary match after deinflection; the popup shows how it was derived (e.g. キモく → キモい · adverbial). These fixes need a local dictionary, not just the Jisho fallback.
 
 ## 6. Phrases and definitions
