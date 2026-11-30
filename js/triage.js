@@ -2,7 +2,7 @@
 // Triage & Backlog view: post-session cleanup of today's cards, the smart 1T
 // backlog unsuspender, and the offline CSV queue list.
 
-import { loadTokenizer, analyzeSentence, createTokenElement, normalizeHeadwords, stripHtml } from './tokenizer.js';
+import { loadTokenizer, prepareTexts, analyzeSentence, createTokenElement, normalizeHeadwords, stripHtml } from './tokenizer.js';
 import {
   isConnected, connect, getMapping, getFieldValue, getTodayNotes, updateNoteFields, deleteNotes,
   findSuspendedCards, cardsInfo, unsuspend, forgetKnown,
@@ -231,18 +231,23 @@ async function scanBacklog() {
       ui.backlogStatus.textContent = `Reading cards… ${processed} / ${cardIds.length}`;
     }
 
-    let noSentence = 0;
-    let checked = 0;
-    for (const entry of byNote.values()) {
-      if (!entry.sentence) { noSentence++; continue; }
-      const forms = normalizeHeadwords(entry.wordRaw);
-      const exclude = new Set(forms);
-      const analysis = analyzeSentence(entry.sentence, app.knownWords, { exclude });
-      checked++;
-      if (analysis.is1T) {
-        backlogRows.push({ ...entry, word: forms[0] || plain(entry.wordRaw), forms, analysis });
+    const withSentence = [...byNote.values()].filter((e) => e.sentence);
+    const noSentence = byNote.size - withSentence.length;
+    // Tokenize in the background worker in chunks, then analyze each chunk.
+    const CHUNK = 500;
+    for (let i = 0; i < withSentence.length; i += CHUNK) {
+      const part = withSentence.slice(i, i + CHUNK);
+      ui.backlogStatus.textContent = `Analyzing sentences… ${i} / ${withSentence.length}`;
+      await prepareTexts(part.map((e) => e.sentence), { whole: true });
+      for (const entry of part) {
+        const forms = normalizeHeadwords(entry.wordRaw);
+        const exclude = new Set(forms);
+        const analysis = analyzeSentence(entry.sentence, app.knownWords, { exclude });
+        if (analysis.is1T) {
+          backlogRows.push({ ...entry, word: forms[0] || plain(entry.wordRaw), forms, analysis });
+        }
       }
-      if (checked % 200 === 0) await new Promise((r) => setTimeout(r, 0)); // keep UI responsive
+      await new Promise((r) => setTimeout(r, 0)); // keep the UI responsive
     }
     // Rows whose only unknown is the card's own word first.
     backlogRows.sort((a, b) => {

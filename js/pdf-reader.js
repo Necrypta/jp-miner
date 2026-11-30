@@ -2,7 +2,7 @@
 // PDF Ebook mode: PDF.js rendering with a tokenized, clickable text layer,
 // 1T highlighting and full-sentence extraction across text items.
 
-import { loadTokenizer, isTokenizerReady, analyzeText, createTokenElement, renderAnnotated } from './tokenizer.js';
+import { loadTokenizer, isTokenizerReady, analyzeText, createTokenElement, renderAnnotated, prepareTexts } from './tokenizer.js';
 import { attachLookup, hidePopup } from './dictionary.js';
 
 const PDFJS_VERSION = '3.11.174';
@@ -162,36 +162,55 @@ function buildTextLayer(page, viewport, layer) {
   });
 }
 
-function addTextLayer(page) {
-  const layer = document.createElement('div');
-  layer.className = 'textLayer';
-  layer.lang = 'ja';
-  page.el.appendChild(layer);
-  buildTextLayer(page, page.viewport, layer);
-}
-
-/** Rebuild only the annotation layers of rendered pages (canvases are kept). */
-function reannotateRendered() {
-  for (const page of state.pages) {
-    if (!page.rendered) continue;
-    if (page.el.classList.contains('textview-mode')) {
-      const old = page.el.querySelector('.pdf-textview');
-      if (old) old.remove();
-      buildTextView(page, page.el);
-    } else if (page.viewport) {
-      const old = page.el.querySelector('.textLayer');
-      if (old) old.remove();
-      addTextLayer(page);
-    }
+/** Tokenize a page's text in the background worker (no-op if the tokenizer is unavailable). */
+async function preparePage(page) {
+  if (!isTokenizerReady()) return;
+  try {
+    await prepareTexts([page.pageText], { breakOnNewline: true });
+  } catch (err) {
+    console.warn('Tokenizing page failed', err);
   }
 }
 
-function buildTextView(page, container) {
+async function addTextLayer(page, token) {
+  await preparePage(page);
+  if (token !== state.loadToken) return;
+  const layer = document.createElement('div');
+  layer.className = 'textLayer';
+  layer.lang = 'ja';
+  buildTextLayer(page, page.viewport, layer);
+  const old = page.el.querySelector('.textLayer');
+  if (old) old.replaceWith(layer);
+  else page.el.appendChild(layer);
+}
+
+async function buildTextView(page, token) {
+  await preparePage(page);
+  if (token !== state.loadToken) return;
   const div = document.createElement('div');
   div.className = 'pdf-textview reader';
   div.lang = 'ja';
-  div.appendChild(isTokenizerReady() ? renderAnnotated(page.pageText, app.knownWords) : document.createTextNode(page.pageText));
-  container.appendChild(div);
+  let content;
+  try {
+    content = isTokenizerReady() ? renderAnnotated(page.pageText, app.knownWords) : document.createTextNode(page.pageText);
+  } catch {
+    content = document.createTextNode(page.pageText);
+  }
+  div.appendChild(content);
+  const old = page.el.querySelector('.pdf-textview');
+  if (old) old.replaceWith(div);
+  else page.el.appendChild(div);
+}
+
+/** Rebuild only the annotation layers of rendered pages (canvases are kept), one page at a time. */
+async function reannotateRendered() {
+  const token = state.loadToken;
+  for (const page of state.pages) {
+    if (token !== state.loadToken) return;
+    if (!page.rendered) continue;
+    if (page.el.classList.contains('textview-mode')) await buildTextView(page, token);
+    else if (page.viewport) await addTextLayer(page, token);
+  }
 }
 
 async function ensureTextContent(page) {
@@ -219,7 +238,7 @@ async function renderPage(page) {
 
     if (app.settings.pdfTextView) {
       el.classList.add('textview-mode');
-      buildTextView(page, el);
+      await buildTextView(page, token);
     } else {
       el.classList.remove('textview-mode');
       const scale = state.baseScale * state.zoom;
@@ -241,7 +260,7 @@ async function renderPage(page) {
       }).promise;
       if (token !== state.loadToken) return;
       page.viewport = viewport;
-      addTextLayer(page);
+      await addTextLayer(page, token);
     }
     page.rendered = true;
   } catch (err) {

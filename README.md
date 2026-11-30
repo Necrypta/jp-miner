@@ -16,7 +16,8 @@ There are no build tools, Node.js or npm. The app is plain ES modules plus two C
 index.html
 css/styles.css
 js/main.js         app state, settings, mode switching, VN texthooker
-js/tokenizer.js    kuromoji tokenization, known-word check, 1T detection, rendering
+js/tokenizer.js    tokenizer API, known-word check, 1T detection, rendering
+js/tokenizer-worker.js  runs kuromoji.js in a background Web Worker
 js/dictionary.js   IndexedDB dictionary, Jisho fallback, popup
 js/anki.js         AnkiConnect client, known-word sync, daily cap, CSV queue
 js/pdf-reader.js   PDF.js reader with tokenized text layer
@@ -41,7 +42,7 @@ python3 -m http.server 8000
 
 Then open <http://localhost:8000>.
 
-The first visit downloads the kuromoji dictionary (about 17 MB, from jsDelivr). After that the browser cache serves it.
+The first visit downloads the kuromoji dictionary (about 17 MB, from jsDelivr) in a background worker, so the page stays usable while it loads. After that the browser cache serves it.
 
 ---
 
@@ -159,6 +160,7 @@ Open a local `.pdf`. Pages render lazily, and the transparent text layer is toke
 | Symptom | Fix |
 |---|---|
 | "Tokenizer failed" | jsDelivr is blocked, or a content blocker is interfering. Tap the pill to retry. |
+| Browser says the page is slowing it down | Tokenization normally runs in a background Web Worker (`js/tokenizer-worker.js`), so the page stays responsive while the dictionary loads. Hover the *Tokenizer ready* pill: if it says *main thread*, workers are blocked (for example when opened from `file://`), so serve the app over HTTP. |
 | Nothing underlined | Known words not synced yet, or the Target Word Field mapping is wrong. Check *Known words* in Settings. |
 | Every word underlined | The Known Words Source deck is empty or the wrong field is mapped. |
 | Anki "not reachable" | Anki isn't open, the origin is missing from `webCorsOriginList`, or a browser permission is needed (see section 2). |

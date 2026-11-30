@@ -2,7 +2,7 @@
 // App bootstrap, settings/state (localStorage), mode switching and the
 // VN texthooker reader (clipboard polling, WebSocket, manual input, cleaner).
 
-import { loadTokenizer, isTokenizerReady, renderAnnotated, renderPlain } from './tokenizer.js';
+import { loadTokenizer, isTokenizerReady, renderAnnotated, renderPlain, prepareTexts, tokenizerBackend } from './tokenizer.js';
 import { initDictionary, attachLookup, hidePopup } from './dictionary.js';
 import { initAnki } from './anki.js';
 import { initPdfReader } from './pdf-reader.js';
@@ -242,9 +242,29 @@ function persistLines() {
   try { localStorage.setItem(LINES_KEY, JSON.stringify(vn.lines.slice(-PERSIST_LINES))); } catch { /* quota */ }
 }
 
-function renderLineContent(text) {
-  return isTokenizerReady() ? renderAnnotated(text, app.knownWords) : renderPlain(text);
+const RENDER_CHUNK = 40;
+let renderGen = 0;
+
+/** Fill a line element: annotated if the tokens are already prepared, plain otherwise. */
+function fillLine(div, text) {
+  div.textContent = '';
+  let frag;
+  try {
+    frag = isTokenizerReady() ? renderAnnotated(text, app.knownWords) : renderPlain(text);
+  } catch {
+    frag = renderPlain(text); // not prepared yet
+  }
+  div.appendChild(frag);
 }
+
+function makeLineElement() {
+  const div = document.createElement('div');
+  div.className = 'vn-line';
+  div.lang = 'ja';
+  return div;
+}
+
+const nextFrame = () => new Promise((r) => requestAnimationFrame(() => r()));
 
 function updateEmptyState() {
   const empty = vn.log.querySelector('.vn-empty');
@@ -257,15 +277,25 @@ function updateEmptyState() {
   }
 }
 
+function markLatest() {
+  const prev = vn.log.querySelectorAll('.vn-line.latest');
+  prev.forEach((el) => el.classList.remove('latest'));
+  const last = vn.log.querySelector('.vn-line:last-of-type');
+  if (last) last.classList.add('latest');
+}
+
+/** Append one line: shown as plain text at once, annotated once tokenized in the background. */
 function appendLineElement(text) {
-  const prev = vn.log.querySelector('.vn-line.latest');
-  if (prev) prev.classList.remove('latest');
-  const div = document.createElement('div');
-  div.className = 'vn-line latest';
-  div.lang = 'ja';
-  div.appendChild(renderLineContent(text));
+  const div = makeLineElement();
+  div.textContent = text;
   vn.log.appendChild(div);
   while (vn.log.querySelectorAll('.vn-line').length > MAX_LINES) vn.log.querySelector('.vn-line').remove();
+  markLatest();
+  if (isTokenizerReady()) {
+    prepareTexts([text])
+      .then(() => { if (div.isConnected) fillLine(div, text); })
+      .catch((err) => console.warn('Tokenizing line failed', err));
+  }
 }
 
 function scrollToBottom() {
@@ -291,12 +321,41 @@ export function addLine(raw) {
   return true;
 }
 
-function rerenderAllLines() {
+/**
+ * Re-render every line (known words changed / tokenizer became ready).
+ * Tokenization runs in the worker; DOM building is spread across frames
+ * into a detached container and swapped in once, so the page never stalls.
+ */
+async function rerenderAllLines() {
+  const gen = ++renderGen;
+  const lines = vn.lines.slice();
+  if (isTokenizerReady() && lines.length) {
+    try {
+      await prepareTexts(lines);
+    } catch (err) {
+      console.warn('Tokenizing lines failed', err);
+    }
+    if (gen !== renderGen) return;
+  }
+  const holder = document.createDocumentFragment();
+  for (let i = 0; i < lines.length; i += RENDER_CHUNK) {
+    for (const line of lines.slice(i, i + RENDER_CHUNK)) {
+      const div = makeLineElement();
+      fillLine(div, line);
+      holder.appendChild(div);
+    }
+    if (i + RENDER_CHUNK < lines.length) {
+      await nextFrame();
+      if (gen !== renderGen) return;
+    }
+  }
   const atBottom = vn.log.scrollHeight - vn.log.scrollTop - vn.log.clientHeight < 120;
-  vn.log.textContent = '';
-  for (const line of vn.lines) appendLineElement(line);
+  const keepTop = vn.log.scrollTop;
+  vn.log.replaceChildren(holder);
+  markLatest();
   updateEmptyState();
   if (atBottom) scrollToBottom();
+  else vn.log.scrollTop = keepTop;
 }
 
 let rerenderQueued = false;
@@ -512,7 +571,9 @@ function initTokenizer() {
     .then(() => {
       pill.textContent = 'Tokenizer ready';
       pill.className = 'status-pill ready';
-      pill.title = 'kuromoji.js (IPADIC) loaded';
+      pill.title = tokenizerBackend() === 'worker'
+        ? 'kuromoji.js (IPADIC) running in a background worker'
+        : 'kuromoji.js (IPADIC) running on the main thread (Web Workers unavailable)';
       app.emit('tokenizer-ready');
     })
     .catch((err) => {
