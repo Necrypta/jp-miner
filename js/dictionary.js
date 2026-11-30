@@ -638,6 +638,7 @@ export async function showPopup(query, anchor) {
 }
 
 export function hidePopup() {
+  cancelHoverTimer();
   popupState.requestId += 1;
   if (popupState.anchor) popupState.anchor.classList.remove('tok-active');
   popupState.anchor = null;
@@ -671,14 +672,73 @@ export function attachLookup(container) {
     if (popupState.anchor === tok && isPopupOpen()) { hidePopup(); return; }
     showPopup(tokenQuery(tok), tok);
   });
-  let hoverTimer = null;
+  lookupContainers.add(container);
   container.addEventListener('mousemove', (e) => {
-    if (!e.shiftKey || !app.settings.shiftHover) return;
+    if (!e.shiftKey || !app.settings.shiftHover || !hover.isMouse) return;
     const tok = e.target.closest('.tok');
-    if (!tok || tok === popupState.anchor) return;
-    clearTimeout(hoverTimer);
-    hoverTimer = setTimeout(() => showPopup(tokenQuery(tok), tok), 70);
+    if (!tok || tok === popupState.anchor || tok === hover.pendingTok) return;
+    // Restart the timer only when the hovered word changes, so steady movement
+    // within one word doesn't keep postponing the popup.
+    cancelHoverTimer();
+    hover.pendingTok = tok;
+    hover.timer = setTimeout(() => {
+      hover.timer = null;
+      hover.pendingTok = null;
+      if (tok.isConnected) showPopup(tokenQuery(tok), tok);
+    }, HOVER_DELAY_MS);
   });
+}
+
+/* ------------------------------------------------------------------------ */
+/* Shift lookups                                                             */
+/* ------------------------------------------------------------------------ */
+
+const HOVER_DELAY_MS = 40;
+const lookupContainers = new Set();
+const hover = { x: -1, y: -1, isMouse: true, pendingTok: null, timer: null };
+
+function cancelHoverTimer() {
+  clearTimeout(hover.timer);
+  hover.timer = null;
+  hover.pendingTok = null;
+}
+
+function isEditable(node) {
+  if (!node || node === document.body) return false;
+  return node.isContentEditable || ['INPUT', 'TEXTAREA', 'SELECT'].includes(node.tagName);
+}
+
+/** Token under the last known mouse position, if it belongs to a lookup container. */
+function tokenUnderPointer() {
+  if (hover.x < 0) return null;
+  const el = document.elementFromPoint(hover.x, hover.y);
+  const tok = el && el.closest('.tok');
+  if (!tok) return null;
+  for (const c of lookupContainers) if (c.contains(tok)) return tok;
+  return null;
+}
+
+/** Hover a word, then press Shift: look it up without needing to move the mouse. */
+function initShiftLookup() {
+  document.addEventListener('pointermove', (e) => {
+    hover.isMouse = e.pointerType === 'mouse' || e.pointerType === 'pen' || !e.pointerType;
+    hover.x = e.clientX;
+    hover.y = e.clientY;
+  }, { passive: true });
+  document.addEventListener('mousemove', (e) => {
+    hover.x = e.clientX;
+    hover.y = e.clientY;
+  }, { passive: true });
+  document.addEventListener('keydown', (e) => {
+    if (e.key !== 'Shift' || e.repeat || !app.settings.shiftHover || !hover.isMouse) return;
+    if (isEditable(document.activeElement)) return;
+    const tok = tokenUnderPointer();
+    if (!tok || (tok === popupState.anchor && isPopupOpen())) return;
+    cancelHoverTimer();
+    showPopup(tokenQuery(tok), tok);
+  });
+  document.addEventListener('keyup', (e) => { if (e.key === 'Shift') cancelHoverTimer(); });
+  window.addEventListener('blur', cancelHoverTimer);
 }
 
 /* ------------------------------------------------------------------------ */
@@ -729,6 +789,8 @@ export function initDictionary(appCtx) {
     app.saveSettings();
     lookupCache.clear();
   });
+
+  initShiftLookup();
 
   // Close on Escape / outside tap.
   document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && isPopupOpen()) hidePopup(); });

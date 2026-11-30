@@ -5,7 +5,7 @@ A no-build, static web app for mining Japanese words and sentences from visual n
 - **VN Reader**: texthooker log fed by Textractor (clipboard polling or WebSocket), manual paste, a regex cleaner, and sample lines for testing.
 - **PDF Ebook**: renders local PDFs with PDF.js and a tokenized, clickable text layer. A *Text view* option shows the page as reflowed text, which is easier to use on tablets and with vertical-text PDFs.
 - **Unknown words and 1T sentences**: kuromoji.js tokenizes and lemmatizes each line on the client. Nouns, verbs, adjectives and adverbs are checked against your known words; particles, punctuation and proper nouns (`固有名詞`: names and places) are skipped. Unknown words are underlined. A sentence with exactly one unknown word (**1T**) is highlighted, and that word is emphasized.
-- **Dictionary popup**: tap or click a word (or hold Shift and hover on desktop). Lookups use an offline IndexedDB dictionary first and fall back to Jisho online.
+- **Dictionary popup**: tap or click a word. On desktop you can also hover a word and press Shift, or hold Shift and move across words. Lookups use an offline IndexedDB dictionary first and fall back to Jisho online.
 - **Mining**: *Send to Anki* goes through AnkiConnect with a duplicate check and fills your field mapping. *Queue CSV* adds the card to an offline queue that you download as a UTF-8 CSV for AnkiDroid or AnkiMobile.
 - **Daily cap**: a live `X / 20 mined today` badge based on `added:1`. You can change the cap, and the badge greys out once you reach it.
 - **Triage & Backlog**: edit or delete today's cards, and find suspended cards whose sentence is now 1T so you can unsuspend them in one click.
