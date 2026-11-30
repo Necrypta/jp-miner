@@ -461,6 +461,18 @@ input[type="file"] { max-width: 100%; color: var(--text-muted); }
   margin: 8px 0 10px;
 }
 .dict-popup .dp-sentence b { color: var(--target-line); }
+.dict-popup .dp-sentence-wrap { margin: 8px 0 10px; }
+.dict-popup .dp-sentence-wrap .dp-sentence { margin: 0; cursor: text; }
+.dict-popup .dp-sentence-edit { font-family: var(--font-jp); font-size: 0.95rem; line-height: 1.6; min-height: 70px; }
+.dict-popup .dp-sentence-tools { display: flex; justify-content: flex-end; align-items: center; gap: 6px; margin-top: 4px; flex-wrap: wrap; }
+.dict-popup .dp-sentence-btn {
+  appearance: none; font: inherit; font-size: 0.8rem; cursor: pointer;
+  min-height: 28px; padding: 2px 10px; border-radius: 8px;
+  border: 1px solid var(--border); background: transparent; color: var(--text-muted);
+}
+.dict-popup .dp-sentence-btn:hover { color: var(--accent); border-color: var(--accent); }
+.dict-popup .dp-sentence-warn { font-size: 0.78rem; color: var(--warning); margin-right: auto; }
+@media (pointer: coarse) { .dict-popup .dp-sentence-btn { min-height: 36px; } }
 .dict-popup .dp-actions { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
 .dict-popup .dp-msg { color: var(--text-muted); padding: 12px 0; }
 .dict-popup .dp-known { margin-left: 6px; }
