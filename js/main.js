@@ -29,6 +29,7 @@ const DEFAULT_SETTINGS = {
   dailyCap: 20,
   onlineFallback: true,
   corsProxy: 'https://corsproxy.io/?url=',
+  markPhraseWordsOnMine: true,
   cleanerEnabled: true,
   cleanSpeaker: true,
   cleanLineBreaks: true,

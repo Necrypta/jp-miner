@@ -222,6 +222,62 @@ export function addLocalKnown(...words) {
   rebuildKnown();
 }
 
+/** Remove words from the local "marked known" list only (Anki-derived words stay known). */
+export function unmarkKnown(...words) {
+  let changed = false;
+  for (const w of words) if (localKnown.delete(w)) changed = true;
+  if (!changed) return;
+  saveJSON(LOCAL_KNOWN_KEY, [...localKnown]);
+  rebuildKnown();
+}
+
+export function isLocallyKnown(word) {
+  return localKnown.has(word);
+}
+
+export function isKnownFromAnki(word) {
+  return ankiWords.has(word);
+}
+
+/** Locally marked words, newest first. */
+export function getLocalKnown() {
+  return [...localKnown].reverse();
+}
+
+export function clearLocalKnown() {
+  localKnown = new Set();
+  saveJSON(LOCAL_KNOWN_KEY, []);
+  rebuildKnown();
+}
+
+/** Settings list of words marked known by hand. */
+function renderMarkedList() {
+  if (!ui.markedList) return;
+  const words = getLocalKnown();
+  ui.markedCount.textContent = String(words.length);
+  ui.markedList.textContent = '';
+  ui.markedClear.disabled = !words.length;
+  if (!words.length) {
+    ui.markedList.appendChild(Object.assign(document.createElement('li'), { className: 'muted small', textContent: 'Nothing marked yet. Use "Mark known" in the dictionary popup.' }));
+    return;
+  }
+  for (const w of words) {
+    const li = document.createElement('li');
+    const span = document.createElement('span');
+    span.lang = 'ja';
+    span.textContent = w;
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'icon-btn marked-remove';
+    btn.title = `Unmark 「${w}」`;
+    btn.setAttribute('aria-label', `Unmark ${w}`);
+    btn.textContent = '✕';
+    btn.addEventListener('click', () => unmarkKnown(w));
+    li.append(span, btn);
+    ui.markedList.appendChild(li);
+  }
+}
+
 /** Remove a word from both the Anki-derived and local known sets. */
 export function forgetKnown(...words) {
   for (const w of words) { ankiWords.delete(w); localKnown.delete(w); }
@@ -672,6 +728,9 @@ export function initAnki(appCtx) {
     fieldSent: $('set-field-sent'),
     cap: $('set-daily-cap'),
     knownCount: $('known-count'),
+    markedCount: $('marked-count'),
+    markedList: $('marked-list'),
+    markedClear: $('marked-clear'),
     key: $('set-anki-key'),
     corsSnippet: $('anki-cors-snippet'),
     copyOrigin: $('anki-copy-origin'),
@@ -697,6 +756,10 @@ export function initAnki(appCtx) {
   if (s.fieldWord) fillSelect(ui.fieldWord, [s.fieldWord], s.fieldWord);
   fillSelect(ui.fieldDef, s.fieldDef ? [s.fieldDef] : [], s.fieldDef, '(none)');
   fillSelect(ui.fieldSent, s.fieldSent ? [s.fieldSent] : [], s.fieldSent, '(none)');
+  app.on('known-changed', renderMarkedList);
+  ui.markedClear.addEventListener('click', () => {
+    if (confirm('Unmark all words you marked as known by hand?')) clearLocalKnown();
+  });
   rebuildKnown();
   updateBadge();
 
