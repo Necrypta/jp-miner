@@ -16,6 +16,9 @@ const SENT_FIELD_PRIORITY = ['sentence', 'context', 'example', 'sentencejp', 'se
 let app = null;
 let connected = false;
 let todayCount = 0;
+// Context sentences of today's notes (normalized) → number of notes. Two or
+// more cards from one sentence are a 2T pair; a lone card counts as 1T.
+let todaySentences = new Map();
 let ankiWords = new Set();
 let localKnown = new Set();
 let localUnknown = new Set(); // "Make unknown": overrides Anki and local known marks
@@ -195,6 +198,50 @@ export function getFieldValue(fields, preferred, priority = [], fallbackOrder = 
 export function isConnected() { return connected; }
 export function getTodayCount() { return todayCount; }
 export function capReached() { return todayCount >= (Number(app?.settings.dailyCap) || 20); }
+
+/** Normalize a sentence (plain text or field HTML) for comparing today's notes. */
+export function sentenceKey(sentence) {
+  return stripHtml(String(sentence || '')).replace(/[\s\u3000]+/g, '');
+}
+
+/** Daily limits: the 2T limit (even, ≤ cap) and the 1T limit (cap − 2T). */
+export function capLimits() {
+  const cap = Number(app?.settings.dailyCap) || 20;
+  const raw = Number(app?.settings.twoTCap);
+  const want = Number.isFinite(raw) ? raw : 6;
+  const twoT = Math.max(0, Math.min(cap - (cap % 2), want - (want % 2)));
+  return { cap, oneT: cap - twoT, twoT };
+}
+
+/** Cards mined today as 1T and as 2T (cards whose sentence has another card today). */
+export function tierCounts() {
+  let twoT = 0;
+  for (const n of todaySentences.values()) if (n >= 2) twoT += n;
+  return { oneT: Math.max(0, todayCount - twoT), twoT, total: todayCount };
+}
+
+/**
+ * How mining one more card from this sentence counts.
+ * A second card from a sentence that already has one today makes a 2T pair
+ * (the first card moves from 1T to 2T). The first card from a 2T sentence
+ * counts as 1T until its pair is mined, so mining just one word of a 2T
+ * sentence never uses up the 2T limit; if the 1T limit is full it may still
+ * start a pair while the 2T limit has room for one.
+ * @param {string} sentence
+ * @param {boolean} is2T the sentence is highlighted as 2T
+ * @returns {{tier:'1T'|'2T', reached:boolean, pairStart:boolean}}
+ */
+export function capStatus(sentence, is2T = false) {
+  const lim = capLimits();
+  const c = tierCounts();
+  const prior = todaySentences.get(sentenceKey(sentence)) || 0;
+  if (prior >= 1 && lim.twoT > 0) {
+    return { tier: '2T', reached: c.twoT + (prior === 1 ? 2 : 1) > lim.twoT, pairStart: false };
+  }
+  const oneFull = c.oneT >= lim.oneT;
+  if (is2T && oneFull && c.twoT + 2 <= lim.twoT) return { tier: '2T', reached: false, pairStart: true };
+  return { tier: '1T', reached: oneFull, pairStart: false };
+}
 export function getMapping() {
   const s = app.settings;
   return { deck: s.deck, model: s.model, word: s.fieldWord, def: s.fieldDef, sent: s.fieldSent };
@@ -412,14 +459,20 @@ export async function syncKnownWords() {
 /* ------------------------------------------------------------------------ */
 
 export function updateBadge() {
+  const lim = capLimits();
+  const c = tierCounts();
+  const cap = lim.cap;
+  if (ui.oneTInfo) ui.oneTInfo.textContent = String(lim.oneT);
   if (!ui.badge) return;
-  const cap = Number(app.settings.dailyCap) || 20;
-  ui.badge.textContent = `${todayCount} / ${cap} mined today`;
+  ui.badge.textContent = lim.twoT
+    ? `1T ${c.oneT}/${lim.oneT} · 2T ${c.twoT}/${lim.twoT}`
+    : `${todayCount} / ${cap} mined today`;
   ui.badge.classList.toggle('cap-reached', todayCount >= cap);
   ui.badge.classList.toggle('offline', !connected);
+  const total = `${todayCount} / ${cap} cards today`;
   ui.badge.title = connected
-    ? (todayCount >= cap ? 'Daily cap reached — consider stopping for today.' : 'Notes added today (added:1) in the target deck')
-    : 'AnkiConnect not connected — count reflects this session only';
+    ? (todayCount >= cap ? `${total} — daily cap reached, consider stopping for today.` : `${total} (added:1 in the target deck). 2T = two cards from one sentence.`)
+    : `${total} — AnkiConnect not connected, count reflects this session only`;
   app.emit('cap-changed', { count: todayCount, cap, reached: todayCount >= cap });
 }
 
@@ -429,6 +482,17 @@ export async function refreshDailyCount() {
     const q = `added:1 ${deckQuery(app.settings.deck)}`.trim();
     const ids = await invoke('findNotes', { query: q });
     todayCount = ids.length;
+    const sentences = new Map();
+    const field = app.settings.fieldSent;
+    if (field && ids.length) {
+      const infos = [];
+      for (const batch of chunk(ids, 200)) infos.push(...await invoke('notesInfo', { notes: batch }, 30000));
+      for (const info of infos) {
+        const key = sentenceKey(info?.fields?.[field]?.value);
+        if (key) sentences.set(key, (sentences.get(key) || 0) + 1);
+      }
+    }
+    todaySentences = sentences;
   } catch (err) {
     console.warn(err);
   }
@@ -628,6 +692,8 @@ export async function addMinedNote(entry) {
   saveJSON(KNOWN_CACHE_KEY, [...ankiWords]);
   rebuildKnown();
   todayCount += 1;
+  const key = sentenceKey(entry.sentence);
+  if (key) todaySentences.set(key, (todaySentences.get(key) || 0) + 1);
   updateBadge();
   app.emit('note-added', { id, entry });
   return id;
@@ -769,6 +835,8 @@ export function initAnki(appCtx) {
     fieldDef: $('set-field-def'),
     fieldSent: $('set-field-sent'),
     cap: $('set-daily-cap'),
+    twoTCap: $('set-2t-cap'),
+    oneTInfo: $('one-t-limit'),
     knownCount: $('known-count'),
     markedCount: $('marked-count'),
     markedList: $('marked-list'),
@@ -785,6 +853,7 @@ export function initAnki(appCtx) {
   localUnknown = new Set(loadJSON(LOCAL_UNKNOWN_KEY, []));
   ui.url.value = s.ankiUrl;
   ui.cap.value = s.dailyCap;
+  ui.twoTCap.value = capLimits().twoT;
   ui.excludeSuspended.checked = !!s.knownExcludeSuspended;
   // Show saved selections even before connecting.
   if (s.deck) fillSelect(ui.deck, [s.deck], s.deck);
@@ -879,6 +948,15 @@ export function initAnki(appCtx) {
     const v = Math.max(1, Math.min(999, parseInt(ui.cap.value, 10) || 20));
     ui.cap.value = v;
     s.dailyCap = v;
+    ui.twoTCap.value = capLimits().twoT;
+    app.saveSettings();
+    updateBadge();
+  });
+  ui.twoTCap.addEventListener('change', () => {
+    const v = parseInt(ui.twoTCap.value, 10);
+    s.twoTCap = Number.isFinite(v) ? Math.max(0, v) : 6;
+    s.twoTCap = capLimits().twoT; // even and within the daily cap
+    ui.twoTCap.value = s.twoTCap;
     app.saveSettings();
     updateBadge();
   });

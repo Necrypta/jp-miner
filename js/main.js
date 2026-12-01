@@ -27,6 +27,7 @@ const DEFAULT_SETTINGS = {
   fieldDef: '',
   fieldSent: '',
   dailyCap: 20,
+  twoTCap: 6,
   onlineFallback: true,
   corsProxy: 'https://corsproxy.io/?url=',
   markPhraseWordsOnMine: true,

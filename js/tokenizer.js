@@ -589,6 +589,7 @@ function analyzeSpan(span, knownSet, exclude, noPhrases = false) {
         isPhrase: true,
         clickable: true,
         isTarget: false,
+        isTarget2: false,
       });
       i = m.end + 1;
       continue;
@@ -614,6 +615,7 @@ function analyzeSpan(span, knownSet, exclude, noPhrases = false) {
         isPhrase: false,
         clickable: true,
         isTarget: false,
+        isTarget2: false,
       });
       i = fix.end + 1;
       continue;
@@ -653,11 +655,14 @@ function analyzeSpan(span, knownSet, exclude, noPhrases = false) {
       isPhrase: false,
       clickable: isClickable(t),
       isTarget: false,
+      isTarget2: false,
     });
     i = last + 1;
   }
   const is1T = unknownLemmas.size === 1;
+  const is2T = unknownLemmas.size === 2;
   if (is1T) for (const tk of tokens) if (tk.isUnknown) tk.isTarget = true;
+  if (is2T) for (const tk of tokens) if (tk.isUnknown) tk.isTarget2 = true;
   return {
     text: span.text,
     start: span.start,
@@ -666,6 +671,7 @@ function analyzeSpan(span, knownSet, exclude, noPhrases = false) {
     unknownLemmas: [...unknownLemmas],
     unknownCount: unknownLemmas.size,
     is1T,
+    is2T,
   };
 }
 
@@ -709,6 +715,7 @@ export function createTokenElement(tok, text, sentence, markSentence = false) {
     span.className = 'tok';
     if (tok.isUnknown) span.classList.add('tok-unknown');
     if (tok.isTarget) span.classList.add('tok-target');
+    if (tok.isTarget2) span.classList.add('tok-target2');
     if (tok.isPhrase) span.classList.add('tok-phrase');
     span.dataset.base = tok.base;
     span.dataset.offset = String(tok.start - sentence.start);
@@ -717,14 +724,23 @@ export function createTokenElement(tok, text, sentence, markSentence = false) {
     span.dataset.pos = tok.pos;
     span.dataset.sentence = sentence.text;
   }
-  if (markSentence && sentence.is1T) span.classList.add('sent-1t');
+  if (markSentence) {
+    if (sentence.is1T) span.classList.add('sent-1t');
+    else if (sentence.is2T) span.classList.add('sent-2t');
+  }
   return span;
+}
+
+/** ' sent-1t' / ' sent-2t' / '' for an analyzed sentence. */
+export function sentenceClass(s) {
+  return s.is1T ? ' sent-1t' : s.is2T ? ' sent-2t' : '';
 }
 
 /**
  * Render text into a DocumentFragment with sentence and token spans.
  * Unknown content words get .tok-unknown, sentences with exactly one unknown
- * word get .sent-1t and that word gets .tok-target.
+ * word get .sent-1t and that word gets .tok-target (two unknown words:
+ * .sent-2t and .tok-target2).
  * @param {string} text
  * @param {Set<string>} knownSet
  * @param {{breakOnNewline?:boolean, exclude?:Set<string>|null}} [opts]
@@ -737,7 +753,7 @@ export function renderAnnotated(text, knownSet, opts = {}) {
   for (const s of sentences) {
     if (s.start > cursor) frag.appendChild(document.createTextNode(text.slice(cursor, s.start)));
     const sEl = document.createElement('span');
-    sEl.className = s.is1T ? 'sentence sent-1t' : 'sentence';
+    sEl.className = `sentence${sentenceClass(s)}`;
     sEl.dataset.sentence = s.text;
     sEl.dataset.unknown = String(s.unknownCount);
     let inner = s.start;

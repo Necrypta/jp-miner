@@ -16,7 +16,7 @@
     <div class="brand" aria-label="JP Miner">JP<span>Miner</span></div>
     <nav class="mode-switch" role="tablist" aria-label="Mode">
       <button type="button" role="tab" class="mode-btn" data-mode="vn" aria-selected="true">VN Reader</button>
-      <button type="button" role="tab" class="mode-btn" data-mode="pdf" aria-selected="false">PDF Ebook</button>
+      <button type="button" role="tab" class="mode-btn" data-mode="pdf" aria-selected="false">E-books</button>
       <button type="button" role="tab" class="mode-btn" data-mode="triage" aria-selected="false">Triage &amp; Backlog</button>
     </nav>
     <div class="topbar-right">
@@ -57,15 +57,23 @@
       </form>
     </section>
 
-    <!-- ============ PDF Ebook ============ -->
-    <section id="view-pdf" class="view" data-view="pdf" aria-label="PDF ebook reader" hidden>
+    <!-- ============ E-books (PDF / EPUB) ============ -->
+    <section id="view-pdf" class="view" data-view="pdf" aria-label="E-book reader" hidden>
       <div class="toolbar">
         <label class="btn file-btn">
-          <input type="file" id="pdf-file" accept="application/pdf,.pdf">
-          <span>Open PDF…</span>
+          <input type="file" id="pdf-file" accept="application/pdf,.pdf,application/epub+zip,.epub">
+          <span>Open PDF / EPUB…</span>
         </label>
         <span id="pdf-name" class="muted small"></span>
         <span class="spacer"></span>
+        <span id="epub-controls" class="epub-controls" hidden>
+          <select id="epub-toc" title="Go to section" aria-label="Section"></select>
+          <select id="epub-writing" title="Text direction" aria-label="Text direction">
+            <option value="auto">Auto direction</option>
+            <option value="vertical">Vertical</option>
+            <option value="horizontal">Horizontal</option>
+          </select>
+        </span>
         <button type="button" id="pdf-prev" class="btn btn-ghost" title="Previous page">‹</button>
         <span id="pdf-page-ind" class="small">– / –</span>
         <button type="button" id="pdf-next" class="btn btn-ghost" title="Next page">›</button>
@@ -79,8 +87,8 @@
       </div>
       <div id="pdf-container" class="pdf-container">
         <div class="empty-state">
-          <p>Open a local <code>.pdf</code> file. Pages render with a selectable, tokenized text layer.</p>
-          <p class="muted small">Tap a word to look it up. Sentences with exactly one unknown word are highlighted.</p>
+          <p>Open a local <code>.pdf</code> or <code>.epub</code> file. Text is tokenized and selectable, also in vertical books.</p>
+          <p class="muted small">Tap a word to look it up. Sentences with one unknown word (1T) are highlighted blue, two unknown words (2T) green.</p>
         </div>
       </div>
     </section>
@@ -207,6 +215,11 @@
         <span>Daily mining cap</span>
         <input type="number" id="set-daily-cap" min="1" max="999" step="1">
       </label>
+      <label class="field">
+        <span>2T limit (cards, even — 2 cards per sentence)</span>
+        <input type="number" id="set-2t-cap" min="0" max="998" step="2">
+      </label>
+      <p class="muted small">1T limit: <strong id="one-t-limit">14</strong> cards (daily cap − 2T limit). Mining just one word of a 2T sentence counts as 1T.</p>
       <p class="muted small">Known words: <strong id="known-count">0</strong></p>
       <details class="help-box marked-box">
         <summary>Your known/unknown marks (<span id="marked-count">0</span>)</summary>

@@ -1,10 +1,12 @@
 // js/pdf-reader.js
-// PDF Ebook mode: PDF.js rendering with a tokenized, clickable text layer,
-// 1T highlighting and full-sentence extraction across text items.
+// E-books view. PDFs: PDF.js rendering with a tokenized, clickable text layer,
+// 1T/2T highlighting and full-sentence extraction across text items. EPUBs are
+// handled by epub-reader.js; this module owns the shared toolbar.
 
 import { loadTokenizer, isTokenizerReady, analyzeText, createTokenElement, renderAnnotated, prepareTexts } from './tokenizer.js';
 import { attachLookup, hidePopup } from './dictionary.js';
 import { applyActualText, cleanTextItems } from './pdf-text.js';
+import { initEpubReader, openEpub, closeEpub, isEpubOpen, goSection, epubInfo, relayoutEpub, reannotateEpub } from './epub-reader.js';
 
 const PDFJS_VERSION = '3.11.174';
 const PDFJS_BASE = `https://cdn.jsdelivr.net/npm/pdfjs-dist@${PDFJS_VERSION}`;
@@ -61,7 +63,7 @@ export function buildPageText(items) {
 }
 
 /** Split analyzed sentences into ordered pieces (token / gap) over page offsets. */
-function buildPieces(sentences) {
+export function buildPieces(sentences) {
   const pieces = [];
   for (const s of sentences) {
     let cursor = s.start;
@@ -79,7 +81,7 @@ function buildPieces(sentences) {
 /* Rendering                                                                 */
 /* ------------------------------------------------------------------------ */
 
-function fillItemSpan(span, str, range, pieces, pieceIdxRef, pageText) {
+export function fillItemSpan(span, str, range, pieces, pieceIdxRef, pageText) {
   if (!pieces || !range) { span.textContent = str; return; }
   let pos = range.start;
   let i = pieceIdxRef.i;
@@ -100,9 +102,9 @@ function fillItemSpan(span, str, range, pieces, pieceIdxRef, pageText) {
     const slice = pageText.slice(pos, sliceEnd);
     if (p.tok) {
       span.appendChild(createTokenElement(p.tok, slice, p.sent, true));
-    } else if (p.sent.is1T) {
+    } else if (p.sent.is1T || p.sent.is2T) {
       const g = document.createElement('span');
-      g.className = 'sent-1t';
+      g.className = p.sent.is1T ? 'sent-1t' : 'sent-2t';
       g.textContent = slice;
       span.appendChild(g);
     } else {
@@ -408,10 +410,31 @@ function observePages() {
 }
 
 function updateZoomIndicator() {
-  ui.zoomInd.textContent = `${Math.round(state.zoom * 100)}%`;
+  const z = isEpubOpen() ? (Number(app.settings.epubZoom) || 1) : state.zoom;
+  ui.zoomInd.textContent = `${Math.round(z * 100)}%`;
+}
+
+/** Show the toolbar controls that apply to the open book (PDF or EPUB). */
+function syncToolbar() {
+  const epub = epubInfo();
+  ui.textViewLabel.hidden = !!epub;
+  ui.epubControls.hidden = !epub;
+  if (epub) {
+    ui.toc.textContent = '';
+    epub.labels.forEach((label, i) => ui.toc.appendChild(Object.assign(document.createElement('option'), { value: String(i), textContent: label })));
+    ui.toc.value = String(epub.index);
+    ui.writing.value = app.settings.epubWriting || 'auto';
+    ui.name.textContent = epub.title;
+  }
+  ui.prev.title = epub ? 'Previous section' : 'Previous page';
+  ui.next.title = epub ? 'Next section' : 'Next page';
+  updateZoomIndicator();
+  updatePageIndicator();
 }
 
 function updatePageIndicator() {
+  const epub = epubInfo();
+  if (epub) { ui.pageInd.textContent = `${epub.index + 1} / ${epub.count}`; return; }
   if (!state.doc) { ui.pageInd.textContent = '– / –'; return; }
   const offset = (ui.toolbar?.getBoundingClientRect().bottom || 0) + 10;
   let current = 1;
@@ -436,14 +459,20 @@ function goToPage(num) {
 /* Loading                                                                   */
 /* ------------------------------------------------------------------------ */
 
-export async function openPdf(file) {
-  const pdfjs = getPdfjs();
-  hidePopup();
+async function closePdf() {
   if (state.observer) state.observer.disconnect();
   if (state.doc) { try { await state.doc.destroy(); } catch { /* ignore */ } }
   state.doc = null;
   state.pages = [];
   state.loadToken += 1;
+}
+
+export async function openPdf(file) {
+  const pdfjs = getPdfjs();
+  hidePopup();
+  closeEpub();
+  await closePdf();
+  syncToolbar();
   ui.container.textContent = '';
   ui.container.appendChild(Object.assign(document.createElement('div'), { className: 'empty-state', textContent: `Loading ${file.name}…` }));
   ui.name.textContent = file.name;
@@ -467,7 +496,7 @@ export async function openPdf(file) {
     state.pages.push({ num: i, el, width: vp.width, height: vp.height, rendered: false, rendering: false, textContent: null, pageText: '', ranges: [] });
   }
   relayout();
-  updatePageIndicator();
+  syncToolbar();
   window.scrollTo({ top: 0 });
   app.toast(`Opened ${file.name} (${doc.numPages} pages).`);
 }
@@ -490,8 +519,13 @@ export function initPdfReader(appCtx) {
     zoomOut: $('pdf-zoom-out'),
     zoomInd: $('pdf-zoom-ind'),
     textView: $('pdf-textview'),
+    textViewLabel: $('pdf-textview').closest('label'),
+    epubControls: $('epub-controls'),
+    toc: $('epub-toc'),
+    writing: $('epub-writing'),
     toolbar: document.querySelector('#view-pdf .toolbar'),
   });
+  initEpubReader(app, { container: ui.container, onChange: syncToolbar });
   state.zoom = Number(app.settings.pdfZoom) || 1;
   ui.textView.checked = !!app.settings.pdfTextView;
   updateZoomIndicator();
@@ -500,19 +534,38 @@ export function initPdfReader(appCtx) {
   ui.file.addEventListener('change', async () => {
     const file = ui.file.files[0];
     if (!file) return;
+    const epub = /\.epub$/i.test(file.name) || file.type === 'application/epub+zip';
+    const kind = epub ? 'EPUB' : 'PDF';
     try {
-      await openPdf(file);
+      if (epub) {
+        hidePopup();
+        await closePdf();
+        ui.name.textContent = file.name;
+        await openEpub(file);
+        window.scrollTo({ top: 0 });
+      } else {
+        await openPdf(file);
+      }
     } catch (err) {
       console.error(err);
+      closeEpub();
       ui.container.textContent = '';
-      ui.container.appendChild(Object.assign(document.createElement('div'), { className: 'empty-state', textContent: `Could not open PDF: ${err.message}` }));
-      app.toast(`Could not open PDF: ${err.message}`, 'error');
+      ui.container.appendChild(Object.assign(document.createElement('div'), { className: 'empty-state', textContent: `Could not open ${kind}: ${err.message}` }));
+      app.toast(`Could not open ${kind}: ${err.message}`, 'error');
+      syncToolbar();
     } finally {
       ui.file.value = '';
     }
   });
 
   const setZoom = (z) => {
+    if (isEpubOpen()) {
+      app.settings.epubZoom = Math.max(0.5, Math.min(3, Math.round(z * 10) / 10));
+      app.saveSettings();
+      updateZoomIndicator();
+      relayoutEpub();
+      return;
+    }
     state.zoom = Math.max(0.5, Math.min(3, Math.round(z * 10) / 10));
     app.settings.pdfZoom = state.zoom;
     app.saveSettings();
@@ -520,10 +573,17 @@ export function initPdfReader(appCtx) {
     relayout();
     requestAnimationFrame(() => goToPage(keep));
   };
-  ui.zoomIn.addEventListener('click', () => setZoom(state.zoom + 0.1));
-  ui.zoomOut.addEventListener('click', () => setZoom(state.zoom - 0.1));
-  ui.prev.addEventListener('click', () => goToPage(state.current - 1));
-  ui.next.addEventListener('click', () => goToPage(state.current + 1));
+  const zoomNow = () => (isEpubOpen() ? Number(app.settings.epubZoom) || 1 : state.zoom);
+  ui.zoomIn.addEventListener('click', () => setZoom(zoomNow() + 0.1));
+  ui.zoomOut.addEventListener('click', () => setZoom(zoomNow() - 0.1));
+  ui.prev.addEventListener('click', () => (isEpubOpen() ? goSection(epubInfo().index - 1) : goToPage(state.current - 1)));
+  ui.next.addEventListener('click', () => (isEpubOpen() ? goSection(epubInfo().index + 1) : goToPage(state.current + 1)));
+  ui.toc.addEventListener('change', () => goSection(Number(ui.toc.value)));
+  ui.writing.addEventListener('change', () => {
+    app.settings.epubWriting = ui.writing.value;
+    app.saveSettings();
+    relayoutEpub();
+  });
   ui.textView.addEventListener('change', () => {
     app.settings.pdfTextView = ui.textView.checked;
     app.saveSettings();
@@ -533,7 +593,7 @@ export function initPdfReader(appCtx) {
   });
 
   window.addEventListener('scroll', () => {
-    if (app.settings.mode === 'pdf') updatePageIndicator();
+    if (app.settings.mode === 'pdf' && state.doc) updatePageIndicator();
   }, { passive: true });
 
   let resizeTimer = null;
@@ -547,16 +607,21 @@ export function initPdfReader(appCtx) {
   // Re-annotate when known words change or the tokenizer becomes ready.
   let reannotateTimer = null;
   const reannotate = () => {
-    if (!state.doc) return;
+    if (!state.doc && !isEpubOpen()) return;
     clearTimeout(reannotateTimer);
     reannotateTimer = setTimeout(() => {
-      if (app.settings.mode === 'pdf') reannotateRendered();
-      else state.needsReannotate = true;
+      if (app.settings.mode !== 'pdf') state.needsReannotate = true;
+      else if (isEpubOpen()) reannotateEpub();
+      else reannotateRendered();
     }, 300);
   };
   app.on('known-changed', reannotate);
   app.on('tokenizer-ready', reannotate);
   app.on('mode-changed', (mode) => {
+    if (mode === 'pdf' && isEpubOpen() && state.needsReannotate) {
+      state.needsReannotate = false;
+      reannotateEpub();
+    }
     if (mode !== 'pdf' || !state.doc) return;
     if (Math.abs(ui.container.clientWidth - state.lastWidth) > 40) {
       state.needsReannotate = false;
