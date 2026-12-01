@@ -34,9 +34,7 @@ js/triage.js       post-session cleanup, 1T backlog unsuspender, CSV queue UI
 ## 1. Running it
 
 ### GitHub Pages
-1. Push this repository to GitHub.
-2. Go to **Settings → Pages → Build and deployment**, choose **Deploy from a branch**, then pick `main` and `/ (root)`.
-3. After a minute the app is live at `https://<username>.github.io/<repo>/`. The `.nojekyll` file makes Pages serve the files as they are.
+The web app is live at `https://necrypta.github.io/jp-miner/`. The `.nojekyll` file makes Pages serve the files as they are.
 
 ### Locally
 ES modules don't load from `file://`, so use any static server:
