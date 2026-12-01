@@ -1,6 +1,6 @@
 # jp-miner
 
-A no-build, static web app for mining Japanese words and sentences from visual novels, PDFs and EPUBs. It replaces mouse-over dictionary extensions such as Yomitan and Nazeka, and works in desktop browsers and on tablets.
+A no-build, static web app for mining Japanese words and sentences from visual novels, PDFs and EPUBs. It has a mouse-over dictionary (like Yomitan and Nazeka), and works in desktop browsers and on tablets.
 
 - **VN Reader**: texthooker log fed by Textractor (clipboard polling or WebSocket), manual paste, a regex cleaner, and sample lines for testing.
 - **E-books**: opens local PDFs and EPUBs. PDFs render with PDF.js and a tokenized, clickable text layer; a *Text view* option shows the page as reflowed text, which is easier to use on small tablets. EPUBs show one section at a time with the book's furigana kept. Vertical (tategaki) books work in both formats: tapping, Shift+hover and drag-selection follow the columns.
