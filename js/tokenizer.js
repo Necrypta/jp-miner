@@ -659,8 +659,11 @@ function analyzeSpan(span, knownSet, exclude, noPhrases = false) {
     });
     i = last + 1;
   }
-  const is1T = unknownLemmas.size === 1;
-  const is2T = unknownLemmas.size === 2;
+  // 1T/2T need context: a "sentence" that is only the unknown word(s), like
+  // 「女々しい」, says nothing the card's word doesn't, so it isn't highlighted.
+  const hasContext = tokens.some((tk) => (tk.isContent || tk.isProper) && !tk.isUnknown);
+  const is1T = hasContext && unknownLemmas.size === 1;
+  const is2T = hasContext && unknownLemmas.size === 2;
   if (is1T) for (const tk of tokens) if (tk.isUnknown) tk.isTarget = true;
   if (is2T) for (const tk of tokens) if (tk.isUnknown) tk.isTarget2 = true;
   return {
