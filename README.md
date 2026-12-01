@@ -9,6 +9,7 @@ A no-build, static web app for mining Japanese words and sentences from visual n
 - **Phrases**: expressions, idioms and proverbs from your dictionary (e.g. 過ぎたるは猶及ばざるが如し) are treated as one word. Clicking a word also offers the longest dictionary entry starting there. Select any text to look it up, and use **Save as phrase** to make it one unit from then on.
 - **Mining**: *Send to Anki* goes through AnkiConnect with a duplicate check and fills your field mapping. *Queue CSV* adds the card to an offline queue that you download as a UTF-8 CSV for AnkiDroid or AnkiMobile.
 - **Display**: font size, line height, **Theme** (System, Light or Dark) and **Japanese font** (Gothic, Mincho, rounded, UD textbook style, or any installed font by name) under **Settings → Display**. Fonts come from your device, so a style your device lacks falls back to Gothic.
+- **Backup & sync**: export your settings, marks, known words, phrases, CSV queue and e-book positions to a file, and import it on another device, merging or replacing (see §3).
 - **Daily cap with 1T and 2T limits**: a live `1T 5/14 · 2T 2/6` badge based on `added:1`. Part of the cap is set aside for 2T sentences (two cards from one sentence); the badge greys out once you reach the cap.
 - **Triage & Backlog**: edit or delete today's cards, and find suspended cards whose sentence is now 1T so you can unsuspend them in one click.
 
@@ -22,6 +23,7 @@ js/tokenizer.js    tokenizer API, known-word check, 1T detection, rendering
 js/tokenizer-worker.js  runs kuromoji.js in a background Web Worker
 js/dictionary.js   IndexedDB dictionary, Jisho fallback, popup
 js/anki.js         AnkiConnect client, known-word sync, daily cap, CSV queue
+js/backup.js       Backup & restore of browser data (export/import JSON)
 js/pdf-reader.js   E-books view: PDF.js reader with tokenized text layer
 js/pdf-text.js     PDF ActualText / furigana clean-up
 js/epub-reader.js  EPUB reader (sanitized sections, ruby, vertical text)
@@ -118,6 +120,31 @@ New-NetFirewallRule -DisplayName "AnkiConnect" -Direction Inbound -Protocol TCP 
 - Skip AnkiConnect on the tablet. Use **Queue CSV**, then **Triage → Download UTF-8 CSV**, and import the file in AnkiDroid or AnkiMobile.
 
 The tablet keeps its own IndexedDB dictionary, so load the dictionary files on the tablet as well.
+
+### Moving your data between devices (Backup & sync)
+
+Each browser keeps its own data, so the app doesn't sync between your laptop and phone on its own. Cards still travel through AnkiWeb as usual. For everything else, use **Settings → Backup & sync**:
+
+1. On the laptop, press **Export backup**. It saves `jpminer-backup-YYYY-MM-DD.json`. On phones that support sharing, **Share…** sends the file straight to Drive, a chat app and so on.
+2. Move the file to the phone, then press **Import backup…** there and pick it.
+
+The file holds:
+- settings
+- your known/unknown marks
+- the known words last synced from Anki, so the phone highlights 1T sentences even without AnkiConnect
+- custom phrases
+- the CSV queue
+- e-book reading positions
+
+It does not include:
+- **Dictionaries:** import them on each device.
+- **The AnkiConnect API key:** never written to the file.
+
+When importing, choose how the file is applied:
+- **Merge** (default): adds the file's marks, phrases, queued cards and Anki words to what the browser already has, and never removes anything. Where the two disagree, the file's mark wins. For each book, the position read most recently is kept. Swapping files in both directions is safe.
+- **Replace**: makes the browser match the file exactly. Use it to carry over removals, e.g. marks you cleared on the other device.
+
+With **Also take settings from the backup** ticked, the deck, fields, limits, theme and font follow the file. Each device keeps its own Anki address, text hooker settings, font size and zoom; these are taken from the file only if the device still has the defaults. The app reloads after an import.
 
 ---
 

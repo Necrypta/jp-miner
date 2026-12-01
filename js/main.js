@@ -7,6 +7,7 @@ import { initDictionary, attachLookup, hidePopup } from './dictionary.js';
 import { initAnki } from './anki.js';
 import { initPdfReader } from './pdf-reader.js';
 import { initTriage } from './triage.js';
+import { initBackup } from './backup.js';
 
 const SETTINGS_KEY = 'jpminer.settings';
 // "Open reader" opens the app as a bare text window (?reader): just the VN log.
@@ -752,6 +753,7 @@ function boot() {
   initAnki(app);
   initPdfReader(app);
   initTriage(app);
+  initBackup(app, DEFAULT_SETTINGS);
   initTokenizer();
 }
 
