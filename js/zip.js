@@ -105,16 +105,27 @@ export async function listZipEntries(blob) {
  * @param {object} entry from listZipEntries
  */
 export async function readZipEntryText(blob, entry) {
+  return (await readZipEntryBlob(blob, entry)).text();
+}
+
+/**
+ * Read one entry of the archive as a Blob (decompressed).
+ * @param {Blob} blob
+ * @param {object} entry from listZipEntries
+ * @param {string} [type] MIME type for the result
+ */
+export async function readZipEntryBlob(blob, entry, type = '') {
   if (entry.encrypted) throw new Error(`${entry.name} is encrypted.`);
   const header = await readBytes(blob, entry.localOffset, entry.localOffset + 30);
   if (header.getUint32(0, true) !== SIG_LOCAL) throw new Error(`Corrupt local header for ${entry.name}.`);
   const dataStart = entry.localOffset + 30 + header.getUint16(26, true) + header.getUint16(28, true);
-  const data = blob.slice(dataStart, dataStart + entry.compressedSize);
-  if (entry.method === 0) return data.text();
+  const data = blob.slice(dataStart, dataStart + entry.compressedSize, type);
+  if (entry.method === 0) return data;
   if (entry.method === 8) {
-    if (!zipSupported()) throw new Error('This browser cannot unzip files (no DecompressionStream). Unzip the dictionary and select its .json files instead.');
+    if (!zipSupported()) throw new Error('This browser cannot unzip files (no DecompressionStream).');
     const stream = data.stream().pipeThrough(new DecompressionStream('deflate-raw'));
-    return new Response(stream).text();
+    const out = await new Response(stream).blob();
+    return type ? new Blob([out], { type }) : out;
   }
   throw new Error(`${entry.name} uses unsupported compression method ${entry.method}.`);
 }

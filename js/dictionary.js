@@ -4,7 +4,7 @@
 
 import { katakanaToHiragana, hiraganaToKatakana, setPhrases, setDictionaryTerms, hasDictionaryTerm, analyzeSentenceAsync } from './tokenizer.js';
 import { deinflect, termsToTry, posAllowsType } from './deinflect.js';
-import { addMinedNote, queueCsv, capReached, addLocalKnown, markUnknown } from './anki.js';
+import { addMinedNote, queueCsv, capStatus, capLimits, addLocalKnown, markUnknown } from './anki.js';
 import { listZipEntries, readZipEntryText } from './zip.js';
 
 const DB_NAME = 'jpminer-dict';
@@ -1163,6 +1163,26 @@ function currentPayload() {
 }
 
 /** The context sentence to mine: the user's edit if any, else the original. */
+/** Whether the popup's sentence is shown highlighted as 2T (two unknown words). */
+function sentenceIs2T(q, anchor) {
+  if (!q || !q.sentence) return false;
+  if (anchor && anchor.isConnected) {
+    if (anchor.classList.contains('sent-2t') || anchor.closest('.sent-2t')) return true;
+    if (anchor.classList.contains('sent-1t') || anchor.closest('.sent-1t')) return false;
+  }
+  for (const n of document.querySelectorAll('.sent-2t[data-sentence]')) if (n.dataset.sentence === q.sentence) return true;
+  return false;
+}
+
+/** One line under the buttons saying whether this card counts as 1T or 2T. */
+function capTierNote(cap) {
+  if (!capLimits().twoT) return null;
+  const text = cap.tier === '2T'
+    ? (cap.pairStart ? 'Counts as 2T once you also mine the other word (1T limit is full).' : 'Counts as 2T: this sentence already has a card today.')
+    : 'Counts as 1T.';
+  return el('p', { class: `dp-tier muted small tier-${cap.tier.toLowerCase()}`, text });
+}
+
 function currentSentence() {
   return popupState.sentence ?? (popupState.query && popupState.query.sentence) ?? '';
 }
@@ -1584,12 +1604,13 @@ function renderPopup() {
 
   if (q.sentence) p.appendChild(renderSentence(highlightText()));
 
-  const reached = capReached();
+  const cap = capStatus(currentSentence(), sentenceIs2T(q, popupState.anchor));
+  const reached = cap.reached;
   const sendBtn = el('button', {
     type: 'button',
     class: reached ? 'btn muted-cap' : 'btn btn-primary',
-    text: reached ? 'Cap reached · Send anyway' : 'Send to Anki',
-    title: reached ? 'Daily mining cap reached' : 'Add a note via AnkiConnect',
+    text: reached ? `${cap.tier} limit reached · Send anyway` : 'Send to Anki',
+    title: reached ? `Today's ${cap.tier} limit is reached` : `Add a note via AnkiConnect (counts as ${cap.tier})`,
     disabled: popupState.loading,
     onclick: async (ev) => {
       const btn = ev.currentTarget;
@@ -1640,6 +1661,8 @@ function renderPopup() {
   const hint = el('p', { class: 'dp-hint', text: 'Select at least one definition.', hidden: true });
   p.appendChild(hint);
   p.appendChild(el('div', { class: 'dp-actions' }, [sendBtn, csvBtn]));
+  const tierNote = q.sentence && !popupState.loading ? capTierNote(cap) : null;
+  if (tierNote) p.appendChild(tierNote);
   const extraBtns = popupState.loading ? [] : [renderMarkKnownButton(q, entry), ...renderPhraseButtons(q)].filter(Boolean);
   if (extraBtns.length) p.appendChild(el('div', { class: 'dp-extra' }, extraBtns));
   if (senses) senses.sync();
@@ -1663,7 +1686,7 @@ function positionPopup() {
   const h = p.offsetHeight;
   // Vertical text (PDF tategaki): open beside the column, preferring the
   // right side (already-read columns) so the rest of the column stays visible.
-  const vertical = (anchor && anchor.isConnected && anchor.closest('.pdf-vert'))
+  const vertical = (anchor && anchor.isConnected && anchor.closest('.pdf-vert, .epub-vertical'))
     || (!anchor && rect.height > 1.5 * rect.width && rect.height > 30);
   if (vertical) {
     const right = rect.right + 8;
@@ -1793,12 +1816,20 @@ function sentenceForRange(range, text) {
   return candidates.find((c) => c && c.includes(text)) || candidates.find(Boolean) || text;
 }
 
+/** The selection's text without furigana (<rt>/<rp> in EPUB ruby). */
+function selectedText(range, sel) {
+  const frag = range.cloneContents();
+  if (!frag.querySelector || !frag.querySelector('rt, rp')) return sel.toString();
+  for (const n of frag.querySelectorAll('rt, rp')) n.remove();
+  return frag.textContent;
+}
+
 function lookupSelection() {
   const sel = window.getSelection();
   if (!sel || sel.isCollapsed || !sel.rangeCount) return;
   const range = sel.getRangeAt(0);
   if (!containerOf(range.commonAncestorContainer)) return;
-  const text = sel.toString().replace(/\s+/g, '');
+  const text = selectedText(range, sel).replace(/\s+/g, '');
   if (text.length < SELECTION_MIN || text.length > SELECTION_MAX) return;
   if (!/[\u3040-\u30ff\u3400-\u9fff々〆ヵヶ]/.test(text)) return;
   if (isPopupOpen() && popupState.query && popupState.query.selection && popupState.query.base === text) return;

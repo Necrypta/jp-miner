@@ -1,14 +1,14 @@
 # jp-miner
 
-A no-build, static web app for mining Japanese words and sentences from visual novels and PDFs. It replaces mouse-over dictionary extensions such as Yomitan and Nazeka, and works in desktop browsers and on tablets.
+A no-build, static web app for mining Japanese words and sentences from visual novels, PDFs and EPUBs. It replaces mouse-over dictionary extensions such as Yomitan and Nazeka, and works in desktop browsers and on tablets.
 
 - **VN Reader**: texthooker log fed by Textractor (clipboard polling or WebSocket), manual paste, a regex cleaner, and sample lines for testing.
-- **PDF Ebook**: renders local PDFs with PDF.js and a tokenized, clickable text layer. Vertical (tategaki) pages work too: the text layer follows the columns for tapping, Shift+hover and drag-selection. A *Text view* option shows the page as reflowed text, which is easier to use on small tablets.
-- **Unknown words and 1T sentences**: kuromoji.js tokenizes and lemmatizes each line on the client. Nouns, verbs, adjectives and adverbs are checked against your known words; particles, punctuation and proper nouns (`固有名詞`: names and places) are skipped. Unknown words are underlined. A sentence with exactly one unknown word (**1T**) is highlighted, and that word is emphasized.
+- **E-books**: opens local PDFs and EPUBs. PDFs render with PDF.js and a tokenized, clickable text layer; a *Text view* option shows the page as reflowed text, which is easier to use on small tablets. EPUBs show one section at a time with the book's furigana kept. Vertical (tategaki) books work in both formats: tapping, Shift+hover and drag-selection follow the columns.
+- **Unknown words and 1T sentences**: kuromoji.js tokenizes and lemmatizes each line on the client. Nouns, verbs, adjectives and adverbs are checked against your known words; particles, punctuation and proper nouns (`固有名詞`: names and places) are skipped. Unknown words are underlined. A sentence with exactly one unknown word (**1T**) is highlighted blue and that word is emphasized; a sentence with two unknown words (**2T**) is highlighted green, with both words underlined in green.
 - **Dictionary popup**: tap or click a word. On desktop you can also hover a word and press Shift, or hold Shift and move across words. Lookups use an offline IndexedDB dictionary first and fall back to Jisho online. Tick any number of definitions to put on the card.
 - **Phrases**: expressions, idioms and proverbs from your dictionary (e.g. 過ぎたるは猶及ばざるが如し) are treated as one word. Clicking a word also offers the longest dictionary entry starting there. Select any text to look it up, and use **Save as phrase** to make it one unit from then on.
 - **Mining**: *Send to Anki* goes through AnkiConnect with a duplicate check and fills your field mapping. *Queue CSV* adds the card to an offline queue that you download as a UTF-8 CSV for AnkiDroid or AnkiMobile.
-- **Daily cap**: a live `X / 20 mined today` badge based on `added:1`. You can change the cap, and the badge greys out once you reach it.
+- **Daily cap with 1T and 2T limits**: a live `1T 5/14 · 2T 2/6` badge based on `added:1`. Part of the cap is set aside for 2T sentences (two cards from one sentence); the badge greys out once you reach the cap.
 - **Triage & Backlog**: edit or delete today's cards, and find suspended cards whose sentence is now 1T so you can unsuspend them in one click.
 
 There are no build tools, Node.js or npm. The app is plain ES modules plus two CDN libraries (kuromoji.js 0.1.2 and pdfjs-dist 3.11.174).
@@ -21,7 +21,10 @@ js/tokenizer.js    tokenizer API, known-word check, 1T detection, rendering
 js/tokenizer-worker.js  runs kuromoji.js in a background Web Worker
 js/dictionary.js   IndexedDB dictionary, Jisho fallback, popup
 js/anki.js         AnkiConnect client, known-word sync, daily cap, CSV queue
-js/pdf-reader.js   PDF.js reader with tokenized text layer
+js/pdf-reader.js   E-books view: PDF.js reader with tokenized text layer
+js/pdf-text.js     PDF ActualText / furigana clean-up
+js/epub-reader.js  EPUB reader (sanitized sections, ruby, vertical text)
+js/zip.js          small ZIP reader (dictionaries, EPUBs)
 js/triage.js       post-session cleanup, 1T backlog unsuspender, CSV queue UI
 ```
 
@@ -74,6 +77,9 @@ The first visit downloads the kuromoji dictionary (about 17 MB, from jsDelivr) i
    - **Known Words Source**: tick any combination of decks, even ones in different deck groups (for example `JLPT::N5`, `Core::N4` and your mining deck), or **All decks**. Subdecks are included. Each deck can use its own note type: the word field is found per note (the mapped Target Word Field, then fields named like `Expression`/`Word`/`Vocab`, then the first field). After syncing, the status line shows how many words each deck contributed. By default, suspended cards don't count as known, which is what the 1T backlog relies on.
    - **Note Type**: its fields are loaded, and the three mapping dropdowns are matched automatically (`Front`/`Expression`/`Word`, `Back`/`Meaning`/`Glossary`, `Sentence`/`Context`). You can override them.
    - **Daily mining cap**: 20 by default.
+   - **2T limit**: how many of those cards may come from 2T sentences, in cards (6 by default, i.e. 3 sentences). It is always even. The 1T limit is the rest of the cap (14 by default).
+
+How cards are counted: a card whose sentence has no other card today counts as **1T**. When a second card is mined from the same sentence, both count as **2T**. So mining just one word of a green 2T sentence (treating it as 1T) never uses up the 2T limit. Under the buttons the popup says how the card will count, and the Send button shows "1T limit reached" or "2T limit reached" when that limit is full (you can still send). If the 1T limit is full but the 2T limit still has room for a pair, the first word of a 2T sentence can still be mined as the start of a pair. Counting reads today's notes' Context Sentence Field, so map it in Settings for the split to work.
 
 Known words sync from Anki each time the app loads and are cached in `localStorage`, so the reader also works offline. Words you mine or queue are added to the known set straight away, so the 1T highlighting updates as you go.
 
@@ -179,13 +185,24 @@ With no local match, the app queries `https://jisho.org/api/v1/search/words`. Ji
 
 ---
 
-## 8. PDF mode
+## 8. E-books (PDF and EPUB)
+
+### PDF
 
 Open a local `.pdf`. Pages render lazily, and the transparent text layer is tokenized so you can tap words. Tapping a word extracts the **full sentence**, even when it spans several PDF text runs or lines. **Text view** shows the extracted page text as reflowed, annotated text, which is better for small screens. Scanned PDFs with no text layer need OCR first.
 
 **Vertical text (縦書き)** is laid out as real vertical columns in the invisible text layer, so you can tap, Shift+hover and drag-select down a column (including kana). Both kinds of vertical PDF are handled: ones that use a vertical font (most publisher PDFs) and ones where each character is placed separately (many converted or OCR'd books). Drag down a column to select a phrase. The popup opens beside the column instead of over it.
 
 Some PDFs (for example ones saved through iLovePDF or Word) draw kana with fonts that carry no character data. The real text is stored separately as *ActualText*, which PDF.js ignores, so those kana would otherwise be blank. JPMiner reads the ActualText from the page itself so that kana can be looked up. Furigana (small readings beside or above the text) are left out of the text layer so they don't end up in sentences. Presentation forms such as ︑ and ⾒ are converted to 、 and 見.
+
+### EPUB
+
+Open a local `.epub` (DRM-free). The book is unzipped in the browser and shown one section (chapter) at a time; use ‹ › or the section menu to move around, and the zoom buttons to change the text size. The last position in each book is remembered in this browser, so reopening the file continues where you stopped.
+
+- **Vertical books** are detected from the book itself (right-to-left page order or `writing-mode: vertical-rl` in its CSS) and shown in vertical columns that scroll sideways; the mouse wheel scrolls through the columns. **Auto direction** can be switched to **Vertical** or **Horizontal** for any book.
+- **Furigana** (`<ruby>`) is kept and shown, but left out of sentences, lookups and selections. Tate-chu-yoko numbers (e.g. 12 set upright in a column) and emphasis dots are kept.
+- Words, 1T/2T highlighting, Shift+hover, selection lookups and Save as phrase work as in the other views; the popup opens beside the column in vertical text.
+- The book's own styles and scripts are not used: only its text, ruby, headings, lists, tables and images are shown, in the app's font and colors. Links inside the book (table of contents, notes) open the right section.
 
 ---
 
