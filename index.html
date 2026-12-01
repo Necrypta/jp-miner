@@ -48,10 +48,15 @@
         </label>
         <span id="vn-hook-status" class="muted small"></span>
         <span class="spacer"></span>
+        <button type="button" id="vn-open-reader" class="btn" title="Open a separate window with only the text (place it over or beside the game)">Open reader</button>
         <button type="button" id="vn-sample" class="btn">Load Sample Japanese Lines</button>
         <button type="button" id="vn-clear" class="btn btn-ghost">Clear</button>
       </div>
       <div id="vn-log" class="reader vn-log" aria-live="polite"></div>
+      <div class="reader-controls" aria-label="Reader window controls">
+        <button type="button" id="reader-pause" class="btn" title="Stop taking new lines in this window">Pause</button>
+        <button type="button" id="reader-delete" class="btn" title="Remove the newest line">Delete newest</button>
+      </div>
       <form id="vn-form" class="vn-input-row" autocomplete="off">
         <textarea id="vn-input" rows="2" placeholder="Paste or type Japanese text here (Ctrl+Enter to add)…" lang="ja"></textarea>
         <button type="submit" class="btn btn-primary">Add</button>
@@ -85,10 +90,15 @@
         <button type="button" id="pdf-zoom-out" class="btn btn-ghost" title="Zoom out">−</button>
         <span id="pdf-zoom-ind" class="small">100%</span>
         <button type="button" id="pdf-zoom-in" class="btn btn-ghost" title="Zoom in">+</button>
+        <button type="button" id="pdf-focus" class="btn btn-ghost" title="Full screen: only the book (Esc to leave)" aria-label="Full screen">⛶</button>
         <label class="switch" title="Show the page as reflowed, annotated text instead of the rendered page">
           <input type="checkbox" id="pdf-textview">
           <span>Text view</span>
         </label>
+      </div>
+      <div id="focus-bar" class="focus-bar" aria-label="Full screen reading">
+        <span id="focus-ind" class="focus-ind"></span>
+        <button type="button" id="focus-exit" class="focus-exit" title="Leave full screen (Esc)" aria-label="Leave full screen">✕</button>
       </div>
       <div id="pdf-container" class="pdf-container">
         <div class="empty-state">

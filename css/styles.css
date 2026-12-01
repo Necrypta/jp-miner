@@ -831,3 +831,58 @@ input[type="file"] { max-width: 100%; color: var(--text-muted); }
   font-family: var(--font-jp); font-size: 1.25rem; margin: 4px 0 8px; padding: 8px 10px;
   border: 1px solid var(--border); border-radius: var(--radius); background: var(--bg-elev-2);
 }
+
+/* -------------------------------------------------------------------------
+   Reader window (VN "Open reader"): only the text
+   ------------------------------------------------------------------------- */
+.reader-controls { display: none; }
+html.reader-window .topbar,
+html.reader-window #view-vn .toolbar,
+html.reader-window .vn-input-row,
+html.reader-window .view:not(#view-vn) { display: none !important; }
+html.reader-window #viewport { max-width: none; padding: 0; }
+html.reader-window #view-vn { gap: 0; }
+html.reader-window .vn-log {
+  height: 100vh; height: 100dvh; min-height: 0; max-height: none;
+  padding: 8px 8px 56px;
+}
+html.reader-window .vn-line { border-bottom-color: transparent; }
+html.reader-window .reader-controls {
+  display: flex; flex-direction: column; align-items: flex-end; gap: 6px;
+  position: fixed; right: 10px; bottom: 10px; z-index: 30;
+  opacity: 0.35; transition: opacity 0.15s;
+}
+html.reader-window .reader-controls:hover,
+html.reader-window .reader-controls:focus-within { opacity: 1; }
+html.reader-window .reader-controls .btn { min-height: 32px; padding: 0 10px; font-size: 0.85rem; }
+html.reader-window .reader-controls .btn.active { background: var(--accent); color: var(--accent-contrast); border-color: var(--accent); }
+
+/* -------------------------------------------------------------------------
+   E-books full screen (focus mode): only the book and a slim page bar
+   ------------------------------------------------------------------------- */
+.focus-bar { display: none; }
+html.focus-mode .topbar,
+html.focus-mode #view-pdf .toolbar { display: none !important; }
+html.focus-mode body { background: var(--bg-elev); }
+html.focus-mode #viewport {
+  max-width: none;
+  padding: 0 env(safe-area-inset-right) calc(28px + env(safe-area-inset-bottom)) env(safe-area-inset-left);
+}
+html.focus-mode .pdf-container { gap: 6px; }
+html.focus-mode .pdf-page { border-radius: 0; }
+html.focus-mode .epub-chapter { border: 0; border-radius: 0; }
+html.focus-mode .epub-nav { padding: 8px; }
+html.focus-mode .focus-bar {
+  display: flex; align-items: center; justify-content: center;
+  position: fixed; left: 0; right: 0; bottom: 0; z-index: 40;
+  height: calc(28px + env(safe-area-inset-bottom)); padding-bottom: env(safe-area-inset-bottom);
+  background: var(--bg-elev); color: var(--text-muted);
+  font-size: 0.8rem; font-variant-numeric: tabular-nums;
+}
+.focus-exit {
+  position: absolute; right: 6px; top: 2px;
+  min-width: 28px; height: 24px; padding: 0 6px;
+  border: 0; border-radius: 6px; background: transparent; color: var(--text-muted);
+  font: inherit; font-size: 0.9rem; cursor: pointer;
+}
+.focus-exit:hover, .focus-exit:focus-visible { background: var(--bg-elev-2); color: var(--text); }

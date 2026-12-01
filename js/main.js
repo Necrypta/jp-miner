@@ -9,6 +9,9 @@ import { initPdfReader } from './pdf-reader.js';
 import { initTriage } from './triage.js';
 
 const SETTINGS_KEY = 'jpminer.settings';
+// "Open reader" opens the app as a bare text window (?reader): just the VN log.
+const READER_WINDOW = new URLSearchParams(window.location.search).has('reader');
+const SHARED_DUPE_MS = 5000; // a line seen in another window this recently is not added again
 const LINES_KEY = 'jpminer.vnLines';
 const MAX_LINES = 500;
 const PERSIST_LINES = 200;
@@ -79,8 +82,16 @@ const app = {
   settings: loadSettings(),
   knownWords: new Set(),
   saveSettings() {
-    try { localStorage.setItem(SETTINGS_KEY, JSON.stringify(app.settings)); } catch (err) { console.warn('Could not save settings', err); }
+    try {
+      const out = { ...app.settings };
+      // The reader window is always on the VN log; keep the main window's tab.
+      if (READER_WINDOW) {
+        try { out.mode = (JSON.parse(localStorage.getItem(SETTINGS_KEY) || '{}') || {}).mode || 'vn'; } catch { out.mode = 'vn'; }
+      }
+      localStorage.setItem(SETTINGS_KEY, JSON.stringify(out));
+    } catch (err) { console.warn('Could not save settings', err); }
   },
+  readerWindow: READER_WINDOW,
   on(event, fn) {
     if (!listeners.has(event)) listeners.set(event, new Set());
     listeners.get(event).add(fn);
@@ -239,7 +250,7 @@ function initSettingsDrawer() {
 /* ------------------------------------------------------------------------ */
 
 function setMode(mode) {
-  if (!['vn', 'pdf', 'triage'].includes(mode)) mode = 'vn';
+  if (!['vn', 'pdf', 'triage'].includes(mode) || READER_WINDOW) mode = 'vn';
   app.settings.mode = mode;
   app.saveSettings();
   for (const btn of document.querySelectorAll('.mode-btn')) {
@@ -272,6 +283,9 @@ const vn = {
   lastClipboard: null,
   ws: null,
   wsRetry: null,
+  paused: false,          // reader window: Pause stops taking new lines
+  recent: new Map(),      // line → time it was added here or in another window
+  channel: null,          // BroadcastChannel shared with the reader window(s)
 };
 
 /**
@@ -359,11 +373,19 @@ function scrollToBottom() {
  * Add a hooked/pasted line to the reader.
  * @returns {boolean} whether a line was added
  */
-export function addLine(raw) {
+export function addLine(raw, { remote = false } = {}) {
+  if (vn.paused) return false;
   const text = cleanLine(raw);
   if (!text) return false;
   const s = app.settings;
   if (s.cleanerEnabled && s.cleanDupes && vn.lines.length && vn.lines[vn.lines.length - 1] === text) return false;
+  // The main page and the reader window may both hook the same line
+  // (WebSocket, clipboard): take it once.
+  const now = Date.now();
+  for (const [t, at] of vn.recent) if (now - at > SHARED_DUPE_MS) vn.recent.delete(t);
+  if (vn.recent.has(text)) return false;
+  vn.recent.set(text, now);
+  if (!remote) shareVn({ type: 'line', raw: String(raw), text });
   vn.lines.push(text);
   if (vn.lines.length > MAX_LINES) vn.lines.splice(0, vn.lines.length - MAX_LINES);
   const nearBottom = vn.log.scrollHeight - vn.log.scrollTop - vn.log.clientHeight < 120;
@@ -372,6 +394,69 @@ export function addLine(raw) {
   if (nearBottom || vn.lines.length === 1) scrollToBottom();
   persistLines();
   return true;
+}
+
+/* ---- Sharing lines with the reader window ---- */
+
+function shareVn(msg) {
+  try { vn.channel?.postMessage(msg); } catch { /* closed */ }
+}
+
+function clearLines() {
+  vn.lines = [];
+  persistLines();
+  rerenderAllLines();
+  hidePopup();
+}
+
+/** Remove the newest line, or the newest copy of `text`; returns the removed line. */
+function deleteNewestLine(text) {
+  const i = text === undefined ? vn.lines.length - 1 : vn.lines.lastIndexOf(text);
+  if (i < 0) return null;
+  const [removed] = vn.lines.splice(i, 1);
+  persistLines();
+  rerenderAllLines();
+  hidePopup();
+  return removed;
+}
+
+function initLineSharing() {
+  if (typeof BroadcastChannel !== 'function') return;
+  vn.channel = new BroadcastChannel('jpminer-vn');
+  vn.channel.addEventListener('message', (e) => {
+    const msg = e.data || {};
+    if (msg.type === 'line') {
+      // Remember it as the clipboard's content so this window's own polling
+      // doesn't add it again when it gets focus.
+      if (vn.polling && msg.raw) vn.lastClipboard = msg.raw;
+      addLine(msg.text, { remote: true });
+    } else if (msg.type === 'clear') {
+      clearLines();
+    } else if (msg.type === 'delete-line') {
+      deleteNewestLine(msg.text);
+    }
+  });
+}
+
+function openReaderWindow() {
+  const url = `${window.location.pathname}?reader`;
+  const win = window.open(url, 'jpminer-reader', 'popup=yes,width=960,height=440');
+  if (!win) app.toast('The browser blocked the reader window. Allow pop-ups for this site and try again.', 'error');
+  else win.focus();
+}
+
+function initReaderWindowControls() {
+  document.title = 'JP Miner — Reader';
+  const pause = document.getElementById('reader-pause');
+  pause.addEventListener('click', () => {
+    vn.paused = !vn.paused;
+    pause.textContent = vn.paused ? 'Resume' : 'Pause';
+    pause.classList.toggle('active', vn.paused);
+  });
+  document.getElementById('reader-delete').addEventListener('click', () => {
+    const removed = deleteNewestLine();
+    if (removed !== null) shareVn({ type: 'delete-line', text: removed });
+  });
 }
 
 /**
@@ -568,11 +653,12 @@ function initVnReader() {
   });
 
   document.getElementById('vn-clear').addEventListener('click', () => {
-    vn.lines = [];
-    persistLines();
-    rerenderAllLines();
-    hidePopup();
+    clearLines();
+    shareVn({ type: 'clear' });
   });
+  document.getElementById('vn-open-reader').addEventListener('click', openReaderWindow);
+  initLineSharing();
+  if (READER_WINDOW) initReaderWindowControls();
 
   const cleanerToggle = document.getElementById('vn-cleaner-toggle');
   cleanerToggle.checked = !!app.settings.cleanerEnabled;
@@ -644,7 +730,21 @@ function initTokenizer() {
 /* Boot                                                                      */
 /* ------------------------------------------------------------------------ */
 
+/** Another tab or window changed the display settings: follow them. */
+function followDisplaySettings() {
+  window.addEventListener('storage', (e) => {
+    if (e.key !== SETTINGS_KEY || !e.newValue) return;
+    try {
+      const next = JSON.parse(e.newValue) || {};
+      for (const k of ['fontSize', 'lineHeight', 'theme', 'jpFont', 'jpFontCustom', 'shiftHover']) if (k in next) app.settings[k] = next[k];
+      applyDisplaySettings();
+    } catch { /* ignore */ }
+  });
+}
+
 function boot() {
+  if (READER_WINDOW) document.documentElement.classList.add('reader-window');
+  followDisplaySettings();
   initSettingsDrawer();
   initModeSwitcher();
   initVnReader();
