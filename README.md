@@ -8,6 +8,7 @@ A no-build, static web app for mining Japanese words and sentences from visual n
 - **Dictionary popup**: tap or click a word. On desktop you can also hover a word and press Shift, or hold Shift and move across words. Lookups use an offline IndexedDB dictionary first and fall back to Jisho online. Tick any number of definitions to put on the card.
 - **Phrases**: expressions, idioms and proverbs from your dictionary (e.g. 過ぎたるは猶及ばざるが如し) are treated as one word. Clicking a word also offers the longest dictionary entry starting there. Select any text to look it up, and use **Save as phrase** to make it one unit from then on.
 - **Mining**: *Send to Anki* goes through AnkiConnect with a duplicate check and fills your field mapping. *Queue CSV* adds the card to an offline queue that you download as a UTF-8 CSV for AnkiDroid or AnkiMobile.
+- **Display**: font size, line height, **Theme** (System, Light or Dark) and **Japanese font** (Gothic, Mincho, rounded, UD textbook style, or any installed font by name) under **Settings → Display**. Fonts come from your device, so a style your device lacks falls back to Gothic.
 - **Daily cap with 1T and 2T limits**: a live `1T 5/14 · 2T 2/6` badge based on `added:1`. Part of the cap is set aside for 2T sentences (two cards from one sentence); the badge greys out once you reach the cap.
 - **Triage & Backlog**: edit or delete today's cards, and find suspended cards whose sentence is now 1T so you can unsuspend them in one click.
 
@@ -197,9 +198,17 @@ Some PDFs (for example ones saved through iLovePDF or Word) draw kana with fonts
 
 ### EPUB
 
-Open a local `.epub` (DRM-free). The book is unzipped in the browser and shown one section (chapter) at a time; use ‹ › or the section menu to move around, and the zoom buttons to change the text size. The last position in each book is remembered in this browser, so reopening the file continues where you stopped.
+Open a local `.epub` (DRM-free). The book is unzipped in the browser and shown one section (chapter) at a time; the section menu jumps between sections and the zoom buttons change the text size. The last position in each book (section and page) is remembered in this browser, so reopening the file continues where you stopped.
 
-- **Vertical books** are detected from the book itself (right-to-left page order or `writing-mode: vertical-rl` in its CSS) and shown in vertical columns that scroll sideways; the mouse wheel scrolls through the columns. **Auto direction** can be switched to **Vertical** or **Horizontal** for any book.
+- **Pages** (default): each section is laid out as screen-sized pages, like an e-reader. The indicator shows `p. 3/12 · §9/44` (page in this section · section in the book). Turn pages with:
+  - **‹ ›** buttons
+  - the **mouse wheel**: one notch or trackpad swipe turns one page
+  - the **keyboard**: ← / → in reading direction (in vertical books ← goes forward), PageDown / PageUp, Space / Shift+Space, ↓ / ↑
+  - a **swipe** on a tablet (in vertical books, swipe right to go forward, as in a printed Japanese book)
+
+  Turning past the last page opens the next section; turning back from the first page opens the end of the previous one. Changing zoom, font or window size keeps you on the same page.
+- **Scroll**: the whole section is one block. Vertical text scrolls sideways (the mouse wheel moves through the columns); horizontal text scrolls down. ‹ › then move between sections.
+- **Vertical books** are detected from the book itself (right-to-left page order or `writing-mode: vertical-rl` in its CSS). The direction menu (**Auto**) can force **Vertical** or **Horizontal** for any book.
 - **Furigana** (`<ruby>`) is kept and shown, but left out of sentences, lookups and selections. Tate-chu-yoko numbers (e.g. 12 set upright in a column) and emphasis dots are kept.
 - Words, 1T/2T highlighting, Shift+hover, selection lookups and Save as phrase work as in the other views; the popup opens beside the column in vertical text.
 - The book's own styles and scripts are not used: only its text, ruby, headings, lists, tables and images are shown, in the app's font and colors. Links inside the book (table of contents, notes) open the right section.

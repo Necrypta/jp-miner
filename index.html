@@ -4,6 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="color-scheme" content="dark light">
+  <script>try{var t=(JSON.parse(localStorage.getItem("jpminer.settings")||"{}")||{}).theme;if(t==="light"||t==="dark")document.documentElement.dataset.theme=t;}catch(e){}</script>
   <meta name="theme-color" content="#14161b">
   <title>JP Miner</title>
   <link rel="stylesheet" href="css/styles.css">
@@ -68,8 +69,12 @@
         <span class="spacer"></span>
         <span id="epub-controls" class="epub-controls" hidden>
           <select id="epub-toc" title="Go to section" aria-label="Section"></select>
+          <select id="epub-layout" title="Pages: flip page by page. Scroll: one continuous section." aria-label="Layout">
+            <option value="pages">Pages</option>
+            <option value="scroll">Scroll</option>
+          </select>
           <select id="epub-writing" title="Text direction" aria-label="Text direction">
-            <option value="auto">Auto direction</option>
+            <option value="auto">Auto</option>
             <option value="vertical">Vertical</option>
             <option value="horizontal">Horizontal</option>
           </select>
@@ -143,6 +148,29 @@
 
     <details class="settings-group" open>
       <summary>Display</summary>
+      <label class="field">
+        <span>Theme</span>
+        <select id="set-theme">
+          <option value="system">System</option>
+          <option value="light">Light</option>
+          <option value="dark">Dark</option>
+        </select>
+      </label>
+      <label class="field">
+        <span>Japanese font</span>
+        <select id="set-jp-font">
+          <option value="gothic">Gothic (sans-serif)</option>
+          <option value="mincho">Mincho (serif, like printed books)</option>
+          <option value="rounded">Rounded gothic</option>
+          <option value="ud">UD (textbook style)</option>
+          <option value="custom">Custom…</option>
+        </select>
+      </label>
+      <label class="field" id="jp-font-custom-row" hidden>
+        <span>Font name (must be installed on this device)</span>
+        <input type="text" id="set-jp-font-custom" placeholder="e.g. Klee One" spellcheck="false">
+      </label>
+      <p id="jp-font-preview" class="font-preview" lang="ja">あア漢字　縦書きの本を読む。</p>
       <label class="field">
         <span class="field-row">Font size <output id="out-font-size">24px</output></span>
         <input type="range" id="set-font-size" min="14" max="48" step="1">
