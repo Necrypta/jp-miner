@@ -38,9 +38,34 @@
 
   color-scheme: dark;
 }
+:root[data-theme="dark"] { color-scheme: dark; }
+
+/* Light theme: Settings → Display → Theme (data-theme), or the system setting. */
+:root[data-theme="light"] {
+  --bg: #f6f7f9;
+  --bg-elev: #ffffff;
+  --bg-elev-2: #eef0f4;
+  --border: #d6dae2;
+  --text: #1b1f27;
+  --text-muted: #5d6678;
+  --accent: #2f6fe0;
+  --accent-strong: #1f5bc7;
+  --accent-contrast: #ffffff;
+  --unknown-line: #d9731f;
+  --target-line: #d42e63;
+  --target-bg: rgba(212, 46, 99, 0.12);
+  --sent-1t-bg: rgba(47, 111, 224, 0.10);
+  --sent-1t-edge: #2f6fe0;
+  --sent-2t-bg: rgba(24, 150, 90, 0.10);
+  --sent-2t-edge: #16935a;
+  --target2-line: #16935a;
+  --tok-hover: rgba(0, 0, 0, 0.06);
+  --shadow: 0 10px 30px rgba(20, 30, 50, 0.18);
+  color-scheme: light;
+}
 
 @media (prefers-color-scheme: light) {
-  :root {
+  :root:not([data-theme="dark"]) {
     --bg: #f6f7f9;
     --bg-elev: #ffffff;
     --bg-elev-2: #eef0f4;
@@ -114,7 +139,7 @@ code { font-family: ui-monospace, SFMono-Regular, Consolas, monospace; font-size
   gap: 6px;
   white-space: nowrap;
   user-select: none;
-  touch-action: manipulation;
+  touch-action: pinch-zoom;
   transition: background-color 0.15s, border-color 0.15s, opacity 0.15s;
 }
 .btn:hover:not(:disabled),
@@ -139,6 +164,7 @@ textarea:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; 
 
 input[type="text"],
 input[type="url"],
+input[type="password"],
 input[type="number"],
 select,
 textarea {
@@ -209,7 +235,7 @@ input[type="file"] { max-width: 100%; color: var(--text-muted); }
   font-weight: 600;
   white-space: nowrap;
   cursor: pointer;
-  touch-action: manipulation;
+  touch-action: pinch-zoom;
 }
 .mode-btn[aria-selected="true"] { background: var(--accent-strong); color: #fff; }
 .mode-btn:hover:not([aria-selected="true"]) { color: var(--text); }
@@ -717,8 +743,24 @@ input[type="file"] { max-width: 100%; color: var(--text-muted); }
 /* -------------------------------------------------------------------------
    EPUB (E-books view)
    ------------------------------------------------------------------------- */
-.epub-controls { display: inline-flex; gap: 6px; flex-wrap: wrap; }
-.epub-controls select { max-width: 220px; min-height: 36px; }
+#pdf-name {
+  flex: 0 1 auto; min-width: 0; max-width: 28ch;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+#view-pdf .toolbar .spacer { min-width: 0; }
+.epub-controls { display: inline-flex; gap: 6px; flex: 0 1 auto; min-width: 0; }
+.epub-controls select { min-height: 36px; padding-top: 4px; padding-bottom: 4px; width: auto; }
+#epub-toc { max-width: 16ch; min-width: 11ch; flex: 0 1 auto; text-overflow: ellipsis; }
+#epub-layout, #epub-writing { flex: 0 0 auto; }
+/* Wide screens: one row; the book name and section menu shrink instead of wrapping. */
+@media (min-width: 960px) {
+  #view-pdf .toolbar { flex-wrap: nowrap; }
+  #view-pdf .toolbar > * { flex-shrink: 0; }
+  #view-pdf .toolbar > #pdf-name { flex-shrink: 1; }
+  .epub-controls:not([hidden]) { display: contents; }
+  #view-pdf .toolbar > .spacer { flex: 1 1 0; }
+}
+#pdf-page-ind { white-space: nowrap; font-variant-numeric: tabular-nums; }
 .epub-chapter {
   width: 100%;
   background: var(--bg-elev);
@@ -741,15 +783,15 @@ input[type="file"] { max-width: 100%; color: var(--text-muted); }
 .epub-chapter .epub-boten { text-emphasis: filled sesame; -webkit-text-emphasis: filled sesame; }
 .epub-chapter .sent-1t { background: var(--sent-1t-bg); }
 .epub-chapter .sent-2t { background: var(--sent-2t-bg); }
-.epub-chapter .tok { border-radius: 0; }
+.epub-chapter .tok { border-radius: 0; padding: 0; }
 
 /* Vertical (tategaki): columns run right to left, the section scrolls sideways. */
 .epub-chapter.epub-vertical {
   writing-mode: vertical-rl;
   -webkit-writing-mode: vertical-rl;
   text-orientation: mixed;
-  height: calc(100dvh - var(--topbar-h) - 140px);
-  min-height: 320px;
+  height: var(--epub-h, calc(100dvh - var(--topbar-h) - 140px));
+  min-height: 260px;
   overflow-x: auto;
   overflow-y: hidden;
   padding: 20px 16px;
@@ -762,7 +804,29 @@ input[type="file"] { max-width: 100%; color: var(--text-muted); }
 .epub-chapter.epub-vertical .tok-target2 { text-underline-position: right; text-underline-offset: 0.15em; }
 .epub-chapter.epub-vertical img.epub-img { max-height: 100%; max-width: 80vw; margin: auto 8px; }
 .epub-nav { display: flex; justify-content: space-between; gap: 8px; width: 100%; }
+.epub-nav[hidden] { display: none; }
+
+/* Pages: CSS columns, one column per screen-sized page. The column gap is
+   twice the padding, so page n starts exactly n × (client size) in. Pages
+   run left to right in horizontal text and top to bottom in vertical text
+   (columns follow the inline direction). */
+.epub-chapter.epub-paged {
+  height: var(--epub-h, 70vh);
+  min-height: 260px;
+  padding: var(--epub-pad, 20px);
+  column-count: 1;
+  column-gap: calc(2 * var(--epub-pad, 20px));
+  column-fill: auto;
+  overflow: hidden;
+  touch-action: pinch-zoom;
+}
+.epub-chapter.epub-paged img.epub-img { max-height: calc(var(--epub-h, 70vh) - 2 * var(--epub-pad, 20px)); break-inside: avoid; }
+.epub-chapter.epub-paged.epub-vertical img.epub-img { max-width: calc(100% - 8px); }
 @media (max-width: 700px) {
   .epub-controls { order: 10; width: 100%; }
   .epub-controls select { flex: 1 1 0; min-width: 0; max-width: none; }
+}
+.font-preview {
+  font-family: var(--font-jp); font-size: 1.25rem; margin: 4px 0 8px; padding: 8px 10px;
+  border: 1px solid var(--border); border-radius: var(--radius); background: var(--bg-elev-2);
 }

@@ -6,7 +6,7 @@
 import { loadTokenizer, isTokenizerReady, analyzeText, createTokenElement, renderAnnotated, prepareTexts } from './tokenizer.js';
 import { attachLookup, hidePopup } from './dictionary.js';
 import { applyActualText, cleanTextItems } from './pdf-text.js';
-import { initEpubReader, openEpub, closeEpub, isEpubOpen, goSection, epubInfo, relayoutEpub, reannotateEpub } from './epub-reader.js';
+import { initEpubReader, openEpub, closeEpub, isEpubOpen, goSection, epubInfo, relayoutEpub, reannotateEpub, nextPage, prevPage } from './epub-reader.js';
 
 const PDFJS_VERSION = '3.11.174';
 const PDFJS_BASE = `https://cdn.jsdelivr.net/npm/pdfjs-dist@${PDFJS_VERSION}`;
@@ -423,18 +423,28 @@ function syncToolbar() {
     ui.toc.textContent = '';
     epub.labels.forEach((label, i) => ui.toc.appendChild(Object.assign(document.createElement('option'), { value: String(i), textContent: label })));
     ui.toc.value = String(epub.index);
+    ui.toc.title = epub.labels[epub.index] || 'Go to section';
     ui.writing.value = app.settings.epubWriting || 'auto';
+    ui.layout.value = epub.paged ? 'pages' : 'scroll';
     ui.name.textContent = epub.title;
+    ui.name.title = epub.title;
   }
-  ui.prev.title = epub ? 'Previous section' : 'Previous page';
-  ui.next.title = epub ? 'Next section' : 'Next page';
+  const pagesNav = !epub || epub.paged;
+  ui.prev.title = pagesNav ? 'Previous page' : 'Previous section';
+  ui.next.title = pagesNav ? 'Next page' : 'Next section';
   updateZoomIndicator();
   updatePageIndicator();
 }
 
 function updatePageIndicator() {
   const epub = epubInfo();
-  if (epub) { ui.pageInd.textContent = `${epub.index + 1} / ${epub.count}`; return; }
+  if (epub) {
+    const sec = `§${epub.index + 1}/${epub.count}`;
+    ui.pageInd.textContent = epub.paged && epub.pages ? `p. ${epub.page + 1}/${epub.pages} · ${sec}` : sec;
+    ui.pageInd.title = epub.paged ? 'Page in this section · section in the book' : 'Section in the book';
+    return;
+  }
+  ui.pageInd.title = '';
   if (!state.doc) { ui.pageInd.textContent = '– / –'; return; }
   const offset = (ui.toolbar?.getBoundingClientRect().bottom || 0) + 10;
   let current = 1;
@@ -476,6 +486,7 @@ export async function openPdf(file) {
   ui.container.textContent = '';
   ui.container.appendChild(Object.assign(document.createElement('div'), { className: 'empty-state', textContent: `Loading ${file.name}…` }));
   ui.name.textContent = file.name;
+  ui.name.title = file.name;
 
   const data = new Uint8Array(await file.arrayBuffer());
   const doc = await pdfjs.getDocument({
@@ -523,6 +534,7 @@ export function initPdfReader(appCtx) {
     epubControls: $('epub-controls'),
     toc: $('epub-toc'),
     writing: $('epub-writing'),
+    layout: $('epub-layout'),
     toolbar: document.querySelector('#view-pdf .toolbar'),
   });
   initEpubReader(app, { container: ui.container, onChange: syncToolbar });
@@ -541,6 +553,7 @@ export function initPdfReader(appCtx) {
         hidePopup();
         await closePdf();
         ui.name.textContent = file.name;
+        ui.name.title = file.name;
         await openEpub(file);
         window.scrollTo({ top: 0 });
       } else {
@@ -576,11 +589,16 @@ export function initPdfReader(appCtx) {
   const zoomNow = () => (isEpubOpen() ? Number(app.settings.epubZoom) || 1 : state.zoom);
   ui.zoomIn.addEventListener('click', () => setZoom(zoomNow() + 0.1));
   ui.zoomOut.addEventListener('click', () => setZoom(zoomNow() - 0.1));
-  ui.prev.addEventListener('click', () => (isEpubOpen() ? goSection(epubInfo().index - 1) : goToPage(state.current - 1)));
-  ui.next.addEventListener('click', () => (isEpubOpen() ? goSection(epubInfo().index + 1) : goToPage(state.current + 1)));
+  ui.prev.addEventListener('click', () => (isEpubOpen() ? prevPage() : goToPage(state.current - 1)));
+  ui.next.addEventListener('click', () => (isEpubOpen() ? nextPage() : goToPage(state.current + 1)));
   ui.toc.addEventListener('change', () => goSection(Number(ui.toc.value)));
   ui.writing.addEventListener('change', () => {
     app.settings.epubWriting = ui.writing.value;
+    app.saveSettings();
+    relayoutEpub();
+  });
+  ui.layout.addEventListener('change', () => {
+    app.settings.epubLayout = ui.layout.value;
     app.saveSettings();
     relayoutEpub();
   });

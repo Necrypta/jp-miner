@@ -18,6 +18,9 @@ const DEFAULT_SETTINGS = {
   fontSize: 24,
   lineHeight: 1.8,
   shiftHover: true,
+  theme: 'system',
+  jpFont: 'gothic',
+  jpFontCustom: '',
   ankiUrl: 'http://127.0.0.1:8765',
   ankiKey: '',
   deck: '',
@@ -109,14 +112,41 @@ window.jpMiner = app;
 /* Display settings & settings drawer                                        */
 /* ------------------------------------------------------------------------ */
 
+const GOTHIC = '"Noto Sans JP", "Hiragino Sans", "Hiragino Kaku Gothic ProN", "Yu Gothic", "Yu Gothic UI", Meiryo, "Noto Sans CJK JP", "Source Han Sans JP", "MS PGothic", IPAPGothic, IPAGothic, "IPAexGothic", sans-serif';
+// Japanese font choices: system fonts only (nothing is downloaded).
+const JP_FONTS = {
+  gothic: GOTHIC,
+  mincho: `"Noto Serif JP", "Hiragino Mincho ProN", "Hiragino Mincho Pro", "Yu Mincho", YuMincho, "Noto Serif CJK JP", "Source Han Serif JP", "MS PMincho", IPAPMincho, IPAMincho, "IPAexMincho", ${GOTHIC}`,
+  rounded: `"Hiragino Maru Gothic ProN", "Hiragino Maru Gothic Pro", "Kosugi Maru", "M PLUS Rounded 1c", "BIZ UDGothic", ${GOTHIC}`,
+  ud: `"BIZ UDPGothic", "BIZ UDGothic", "UD Digi Kyokasho N", "UD Digi Kyokasho NK-R", "UD Digi Kyokasho NP-R", ${GOTHIC}`,
+};
+const THEME_BG = { dark: '#14161b', light: '#f6f7f9' };
+
+function jpFontStack(s) {
+  if (s.jpFont === 'custom') {
+    const name = String(s.jpFontCustom || '').replace(/["\\;{}<>]/g, '').trim();
+    return name ? `"${name}", ${GOTHIC}` : GOTHIC;
+  }
+  return JP_FONTS[s.jpFont] || GOTHIC;
+}
+
 function applyDisplaySettings() {
   const root = document.documentElement;
+  const s = app.settings;
+  if (s.theme === 'light' || s.theme === 'dark') root.dataset.theme = s.theme;
+  else delete root.dataset.theme;
+  const light = s.theme === 'light' || (s.theme !== 'dark' && window.matchMedia?.('(prefers-color-scheme: light)').matches);
+  document.querySelector('meta[name="theme-color"]')?.setAttribute('content', light ? THEME_BG.light : THEME_BG.dark);
+  root.style.setProperty('--font-jp', jpFontStack(s));
+  const customRow = document.getElementById('jp-font-custom-row');
+  if (customRow) customRow.hidden = s.jpFont !== 'custom';
   root.style.setProperty('--reader-font-size', `${app.settings.fontSize}px`);
   root.style.setProperty('--reader-line-height', String(app.settings.lineHeight));
   const fs = document.getElementById('out-font-size');
   const lh = document.getElementById('out-line-height');
   if (fs) fs.textContent = `${app.settings.fontSize}px`;
   if (lh) lh.textContent = Number(app.settings.lineHeight).toFixed(1);
+  app.emit('display-changed');
 }
 
 function initSettingsDrawer() {
@@ -148,6 +178,27 @@ function initSettingsDrawer() {
   };
   bindRange('set-font-size', 'fontSize', (v) => parseInt(v, 10));
   bindRange('set-line-height', 'lineHeight', (v) => Math.round(parseFloat(v) * 10) / 10);
+
+  const bindSelect = (id, key) => {
+    const input = document.getElementById(id);
+    input.value = s[key];
+    if (input.value !== s[key]) input.value = DEFAULT_SETTINGS[key];
+    input.addEventListener('change', () => {
+      s[key] = input.value;
+      app.saveSettings();
+      applyDisplaySettings();
+    });
+  };
+  bindSelect('set-theme', 'theme');
+  bindSelect('set-jp-font', 'jpFont');
+  const customFont = document.getElementById('set-jp-font-custom');
+  customFont.value = s.jpFontCustom || '';
+  customFont.addEventListener('change', () => {
+    s.jpFontCustom = customFont.value.trim();
+    app.saveSettings();
+    applyDisplaySettings();
+  });
+  window.matchMedia?.('(prefers-color-scheme: light)').addEventListener?.('change', applyDisplaySettings);
 
   const bindCheck = (id, key, after) => {
     const input = document.getElementById(id);

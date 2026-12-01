@@ -2,7 +2,8 @@
 // EPUB mode of the E-books view: unzips the book in the browser, shows one
 // spine section (chapter) at a time as sanitized HTML with the book's ruby
 // kept, tokenizes its text in place (clickable words, 1T/2T highlighting) and
-// supports vertical (tategaki) books.
+// supports vertical (tategaki) books. Sections are shown as flippable pages
+// (CSS multi-column pagination; default) or as one scrolling block.
 
 import { listZipEntries, readZipEntryText, readZipEntryBlob } from './zip.js';
 import { isTokenizerReady, analyzeText, prepareTexts } from './tokenizer.js';
@@ -10,6 +11,11 @@ import { hidePopup } from './dictionary.js';
 import { buildPieces, fillItemSpan } from './pdf-reader.js';
 
 const POS_KEY = 'jpminer.epubPos';
+const PAGE_PAD = 20;          // padding of a page (px); the column gap is twice this
+const WHEEL_GESTURE_GAP = 250; // ms without wheel events that ends a gesture
+const WHEEL_REPEAT = 450;      // ms of continuous wheeling before another page turn
+const WHEEL_THRESHOLD = 40;    // px of wheel movement that turns a page
+const SWIPE_MIN = 50;          // px
 
 // Elements dropped with their content.
 const DROP = new Set(['script', 'style', 'link', 'meta', 'title', 'head', 'iframe', 'frame', 'object', 'embed', 'form',
@@ -36,6 +42,8 @@ const state = {
   chapterEl: null,
   imageUrls: new Map(),
   saveTimer: null,
+  navEl: null,
+  wheel: { acc: 0, last: 0, flipped: 0 },
 };
 
 /* ------------------------------------------------------------------------ */
@@ -328,11 +336,88 @@ function isVertical() {
   return mode === 'vertical' || (mode === 'auto' && !!state.book?.vertical);
 }
 
+function isPaged() {
+  return (app.settings.epubLayout || 'pages') !== 'scroll';
+}
+
+function toolbarEl() {
+  return document.querySelector('#view-pdf .toolbar');
+}
+
+/** Bottom edge of the sticky toolbar (where the reading area starts). */
+function stickyBottom() {
+  const tb = toolbarEl();
+  if (!tb) return 0;
+  return (parseFloat(getComputedStyle(tb).top) || 0) + tb.offsetHeight;
+}
+
+/** Size the section to the space below the toolbar (vertical text and pages). */
+function fitHeight() {
+  const el = state.chapterEl;
+  if (!el) return;
+  const h = Math.max(260, Math.floor(window.innerHeight - stickyBottom() - 24));
+  el.style.setProperty('--epub-h', `${h}px`);
+}
+
 function applyLayout() {
   const el = state.chapterEl;
   if (!el) return;
   el.classList.toggle('epub-vertical', isVertical());
+  el.classList.toggle('epub-paged', isPaged());
   el.style.setProperty('--epub-zoom', String(Number(app.settings.epubZoom) || 1));
+  el.style.setProperty('--epub-pad', `${PAGE_PAD}px`);
+  if (state.navEl) state.navEl.hidden = isPaged();
+  fitHeight();
+}
+
+/** Scroll the window so the section sits right under the toolbar. */
+function alignWindow() {
+  const el = state.chapterEl;
+  if (!el) return;
+  const top = window.scrollY + el.getBoundingClientRect().top - stickyBottom() - 12;
+  window.scrollTo({ top: Math.max(0, top) });
+}
+
+/* ---- Pages ---- */
+
+function pageMetrics() {
+  const el = state.chapterEl;
+  const v = el.classList.contains('epub-vertical');
+  const pitch = (v ? el.clientHeight : el.clientWidth) || 1;
+  const size = v ? el.scrollHeight : el.scrollWidth;
+  const pages = Math.max(1, Math.ceil(size / pitch - 0.02));
+  const pos = v ? el.scrollTop : el.scrollLeft;
+  return { v, pitch, pages, page: Math.max(0, Math.min(pages - 1, Math.round(pos / pitch))) };
+}
+
+function showPage(n, { notify = true } = {}) {
+  const el = state.chapterEl;
+  if (!el) return;
+  const m = pageMetrics();
+  const page = Math.max(0, Math.min(m.pages - 1, n));
+  if (m.v) el.scrollTop = page * m.pitch;
+  else el.scrollLeft = page * m.pitch;
+  if (notify) {
+    hidePopup();
+    host.onChange();
+    savePosition();
+  }
+}
+
+export function nextPage() {
+  if (!state.chapterEl) return;
+  if (!isPaged()) { goSection(state.index + 1); return; }
+  const m = pageMetrics();
+  if (m.page < m.pages - 1) showPage(m.page + 1);
+  else if (state.index < state.book.spine.length - 1) openSection(state.index + 1, { progress: 0 });
+}
+
+export function prevPage() {
+  if (!state.chapterEl) return;
+  if (!isPaged()) { goSection(state.index - 1); return; }
+  const m = pageMetrics();
+  if (m.page > 0) showPage(m.page - 1);
+  else if (state.index > 0) openSection(state.index - 1, { progress: 1 });
 }
 
 async function readSection(i) {
@@ -345,10 +430,18 @@ async function readSection(i) {
   return { frag, images };
 }
 
-/** Scroll position within the section as a 0–1 fraction. */
+/**
+ * Position within the section as a 0–1 fraction. In pages mode it is
+ * page / pages, so it maps back to the same page and roughly to the same
+ * place in scroll mode.
+ */
 function readProgress() {
   const el = state.chapterEl;
   if (!el) return 0;
+  if (el.classList.contains('epub-paged')) {
+    const m = pageMetrics();
+    return m.page / m.pages;
+  }
   if (el.classList.contains('epub-vertical')) {
     const max = el.scrollWidth - el.clientWidth;
     return max > 0 ? Math.min(1, Math.abs(el.scrollLeft) / max) : 0;
@@ -361,6 +454,11 @@ function readProgress() {
 function setProgress(f) {
   const el = state.chapterEl;
   if (!el) return;
+  if (el.classList.contains('epub-paged')) {
+    alignWindow();
+    showPage(Math.round(f * pageMetrics().pages), { notify: false }); // f = page / pages
+    return;
+  }
   if (el.classList.contains('epub-vertical')) {
     el.scrollLeft = -(el.scrollWidth - el.clientWidth) * f;
     const top = window.scrollY + host.container.getBoundingClientRect().top - topOffset();
@@ -372,8 +470,7 @@ function setProgress(f) {
 }
 
 function topOffset() {
-  const tb = document.querySelector('#view-pdf .toolbar');
-  return (tb?.getBoundingClientRect().bottom || 0) + 8;
+  return stickyBottom() + 8;
 }
 
 function savePosition() {
@@ -382,7 +479,7 @@ function savePosition() {
     if (!state.book) return;
     try {
       const all = JSON.parse(localStorage.getItem(POS_KEY) || '{}');
-      all[state.book.key] = { i: state.index, f: Math.round(readProgress() * 1000) / 1000, t: Date.now() };
+      all[state.book.key] = { i: state.index, f: Math.round(readProgress() * 1e5) / 1e5, t: Date.now() };
       // Keep the 50 most recent books.
       const keys = Object.keys(all).sort((a, b) => (all[b].t || 0) - (all[a].t || 0));
       for (const k of keys.slice(50)) delete all[k];
@@ -414,24 +511,30 @@ async function renderCurrent({ progress = 0, frag = '' } = {}) {
   if (old) {
     await annotate(el, token);
     if (token !== state.token) return;
-    const left = old.scrollLeft;
+    const { scrollLeft, scrollTop } = old;
     const y = window.scrollY;
     if (old.contains(document.activeElement)) document.activeElement.blur();
     state.chapterEl = el;
     applyLayout();
     old.replaceWith(el);
-    el.scrollLeft = left;
+    el.scrollLeft = scrollLeft;
+    el.scrollTop = scrollTop;
     window.scrollTo({ top: y });
     return;
   }
   state.chapterEl = el;
-  applyLayout();
   host.container.textContent = '';
   host.container.appendChild(el);
-  host.container.appendChild(navRow());
+  state.navEl = navRow();
+  host.container.appendChild(state.navEl);
+  applyLayout();
   if (frag) scrollToFragment(frag);
   else setProgress(progress);
   await annotate(el, token);
+  if (token !== state.token) return;
+  // Pages: keep the same page once the words are marked up (layout is unchanged
+  // in practice, but images may have loaded meanwhile).
+  if (isPaged() && !frag) setProgress(progress);
 }
 
 async function openSection(i, opts = {}) {
@@ -453,9 +556,19 @@ async function openSection(i, opts = {}) {
 }
 
 function scrollToFragment(id) {
-  const target = state.chapterEl && [...state.chapterEl.querySelectorAll('[data-epub-id]')].find((n) => n.dataset.epubId === id);
+  const el = state.chapterEl;
+  const target = el && [...el.querySelectorAll('[data-epub-id]')].find((n) => n.dataset.epubId === id);
   if (!target) { setProgress(0); return; }
-  if (state.chapterEl.classList.contains('epub-vertical')) {
+  if (el.classList.contains('epub-paged')) {
+    alignWindow();
+    const m = pageMetrics();
+    const r = target.getBoundingClientRect();
+    const box = el.getBoundingClientRect();
+    const offset = m.v ? r.top - box.top + el.scrollTop : r.left - box.left + el.scrollLeft;
+    showPage(Math.floor(offset / m.pitch), { notify: false });
+    return;
+  }
+  if (el.classList.contains('epub-vertical')) {
     setProgress(0);
     target.scrollIntoView({ block: 'nearest', inline: 'start' });
   } else {
@@ -495,9 +608,9 @@ function wireChapter(el) {
     if (idx === state.index) scrollToFragment(frag);
     else if (idx >= 0) openSection(idx, { frag });
   }, true);
-  // Vertical text scrolls sideways: let the mouse wheel do that.
+  // Vertical text in scroll mode scrolls sideways: let the mouse wheel do that.
   el.addEventListener('wheel', (e) => {
-    if (!el.classList.contains('epub-vertical') || e.ctrlKey) return;
+    if (!el.classList.contains('epub-vertical') || el.classList.contains('epub-paged') || e.ctrlKey) return;
     if (Math.abs(e.deltaY) <= Math.abs(e.deltaX)) return;
     const max = el.scrollWidth - el.clientWidth;
     const pos = Math.abs(el.scrollLeft);
@@ -506,7 +619,20 @@ function wireChapter(el) {
     const unit = e.deltaMode === 1 ? 30 : e.deltaMode === 2 ? el.clientWidth : 1;
     el.scrollLeft -= e.deltaY * unit;
   }, { passive: false });
-  el.addEventListener('scroll', savePosition, { passive: true });
+  el.addEventListener('scroll', () => {
+    savePosition();
+    if (!el.classList.contains('epub-paged')) return;
+    // Pages: something else scrolled the section (focus, find in page, a
+    // selection dragged past the edge). Snap back to a whole page.
+    clearTimeout(el.snapTimer);
+    el.snapTimer = setTimeout(() => {
+      if (state.chapterEl !== el) return;
+      const m = pageMetrics();
+      const pos = m.v ? el.scrollTop : el.scrollLeft;
+      if (Math.abs(pos - m.page * m.pitch) > 1) showPage(m.page, { notify: false });
+      host.onChange();
+    }, 150);
+  }, { passive: true });
 }
 
 /* ------------------------------------------------------------------------ */
@@ -537,6 +663,7 @@ export function closeEpub() {
   state.book = null;
   state.template = null;
   state.chapterEl = null;
+  state.navEl = null;
 }
 
 export function goSection(i) {
@@ -546,7 +673,18 @@ export function goSection(i) {
 
 export function epubInfo() {
   if (!state.book) return null;
-  return { index: state.index, count: state.book.spine.length, title: state.book.title, vertical: isVertical(), labels: sectionLabels() };
+  const paged = isPaged() && !!state.chapterEl && state.chapterEl.isConnected;
+  const m = paged ? pageMetrics() : null;
+  return {
+    index: state.index,
+    count: state.book.spine.length,
+    title: state.book.title,
+    vertical: isVertical(),
+    labels: sectionLabels(),
+    paged: isPaged(),
+    page: m ? m.page : 0,
+    pages: m ? m.pages : 0,
+  };
 }
 
 /** Re-render after a layout setting changed (zoom, writing mode), keeping the position. */
@@ -554,8 +692,77 @@ export function relayoutEpub() {
   if (!state.chapterEl) return;
   const f = readProgress();
   applyLayout();
-  requestAnimationFrame(() => setProgress(f));
+  requestAnimationFrame(() => {
+    setProgress(f);
+    host.onChange();
+  });
   savePosition();
+}
+
+/* ---- Page turning input (pages mode) ---- */
+
+function isEditable(node) {
+  return !!node && (node.isContentEditable || ['INPUT', 'TEXTAREA', 'SELECT'].includes(node.tagName));
+}
+
+function pagingActive() {
+  return !!state.chapterEl && state.chapterEl.isConnected && isPaged() && app.settings.mode === 'pdf';
+}
+
+function onWheel(e) {
+  if (!pagingActive() || e.ctrlKey) return;
+  e.preventDefault();
+  const w = state.wheel;
+  const now = performance.now();
+  if (now - w.last > WHEEL_GESTURE_GAP) { w.acc = 0; w.flipped = 0; }
+  w.last = now;
+  const unit = e.deltaMode === 1 ? 40 : e.deltaMode === 2 ? 400 : 1;
+  const vertical = state.chapterEl.classList.contains('epub-vertical');
+  // Down, or sideways in the reading direction, is forward.
+  const d = Math.abs(e.deltaY) >= Math.abs(e.deltaX) ? e.deltaY : (vertical ? -e.deltaX : e.deltaX);
+  // One page per gesture; a long continuous spin turns another page now and then.
+  if (w.flipped && now - w.flipped < WHEEL_REPEAT) return;
+  w.acc += d * unit;
+  if (Math.abs(w.acc) < WHEEL_THRESHOLD) return;
+  const forward = w.acc > 0;
+  w.acc = 0;
+  w.flipped = now;
+  if (forward) nextPage(); else prevPage();
+}
+
+function onKey(e) {
+  if (!pagingActive() || e.altKey || e.ctrlKey || e.metaKey) return;
+  if (isEditable(document.activeElement) || document.querySelector('.settings-drawer.open')) return;
+  const vertical = state.chapterEl.classList.contains('epub-vertical');
+  const next = new Set(['PageDown', 'ArrowDown', vertical ? 'ArrowLeft' : 'ArrowRight']);
+  const prev = new Set(['PageUp', 'ArrowUp', vertical ? 'ArrowRight' : 'ArrowLeft']);
+  let dir = 0;
+  if (e.key === ' ') dir = e.shiftKey ? -1 : 1;
+  else if (next.has(e.key)) dir = 1;
+  else if (prev.has(e.key)) dir = -1;
+  if (!dir) return;
+  e.preventDefault();
+  if (dir > 0) nextPage(); else prevPage();
+}
+
+function wireSwipe(container) {
+  let start = null;
+  container.addEventListener('pointerdown', (e) => {
+    start = e.pointerType === 'mouse' ? null : { x: e.clientX, y: e.clientY, t: performance.now() };
+  }, { passive: true });
+  container.addEventListener('pointerup', (e) => {
+    if (!start || !pagingActive()) return;
+    const dx = e.clientX - start.x;
+    const dy = e.clientY - start.y;
+    const quick = performance.now() - start.t < 800;
+    start = null;
+    const sel = window.getSelection();
+    if (!quick || Math.abs(dx) < SWIPE_MIN || Math.abs(dx) < 1.5 * Math.abs(dy) || (sel && !sel.isCollapsed)) return;
+    // Japanese vertical books turn to the right; horizontal ones to the left.
+    const forward = state.chapterEl.classList.contains('epub-vertical') ? dx > 0 : dx < 0;
+    if (forward) nextPage(); else prevPage();
+  }, { passive: true });
+  container.addEventListener('pointercancel', () => { start = null; }, { passive: true });
 }
 
 /** Re-annotate the current section (known words changed / tokenizer ready). */
@@ -566,5 +773,28 @@ export function reannotateEpub() {
 export function initEpubReader(appCtx, hostCtx) {
   app = appCtx;
   host = hostCtx;
-  window.addEventListener('scroll', () => { if (state.chapterEl && app.settings.mode === 'pdf') savePosition(); }, { passive: true });
+  window.addEventListener('scroll', () => { if (state.chapterEl && app.settings.mode === 'pdf' && !isPaged()) savePosition(); }, { passive: true });
+  host.container.addEventListener('wheel', onWheel, { passive: false });
+  document.addEventListener('keydown', onKey);
+  wireSwipe(host.container);
+  // Keep the section sized to the space under the toolbar (it can wrap).
+  let resizeTimer = null;
+  const refit = () => {
+    if (!state.chapterEl || !state.chapterEl.isConnected || app.settings.mode !== 'pdf') return;
+    clearTimeout(resizeTimer);
+    resizeTimer = setTimeout(() => relayoutEpub(), 150);
+  };
+  window.addEventListener('resize', refit);
+  const tb = toolbarEl();
+  if (tb && typeof ResizeObserver === 'function') {
+    let lastH = tb.offsetHeight;
+    new ResizeObserver(() => {
+      if (tb.offsetHeight === lastH) return;
+      lastH = tb.offsetHeight;
+      refit();
+    }).observe(tb);
+  }
+  app.on('mode-changed', (mode) => { if (mode === 'pdf' && state.chapterEl) refit(); });
+  // Font, font size or line height changed: page breaks move.
+  app.on('display-changed', refit);
 }
