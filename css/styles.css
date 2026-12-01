@@ -406,7 +406,8 @@ input[type="file"] { max-width: 100%; color: var(--text-muted); }
 .textLayer .pdf-vert {
   writing-mode: vertical-rl;
   text-orientation: mixed;
-  text-underline-position: right;
+  /* Underline on the left: furigana sits on the right of vertical text. */
+  text-underline-position: left;
 }
 .textLayer .endOfContent {
   position: absolute; inset: 100% 0 0; z-index: -1;
@@ -801,7 +802,7 @@ input[type="file"] { max-width: 100%; color: var(--text-muted); }
 .epub-chapter.epub-vertical h3, .epub-chapter.epub-vertical h4 { margin: 0 0.8em 0 0.4em; }
 .epub-chapter.epub-vertical .tok-unknown,
 .epub-chapter.epub-vertical .tok-target,
-.epub-chapter.epub-vertical .tok-target2 { text-underline-position: right; text-underline-offset: 0.15em; }
+.epub-chapter.epub-vertical .tok-target2 { text-underline-position: left; text-underline-offset: 0.15em; } /* furigana is on the right */
 .epub-chapter.epub-vertical img.epub-img { max-height: 100%; max-width: 80vw; margin: auto 8px; }
 .epub-nav { display: flex; justify-content: space-between; gap: 8px; width: 100%; }
 .epub-nav[hidden] { display: none; }
