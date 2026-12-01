@@ -345,9 +345,13 @@ function toolbarEl() {
 }
 
 /** Bottom edge of the sticky toolbar (where the reading area starts). */
+function isFocusMode() {
+  return document.documentElement.classList.contains('focus-mode');
+}
+
 function stickyBottom() {
   const tb = toolbarEl();
-  if (!tb) return 0;
+  if (!tb || isFocusMode() || !tb.offsetParent) return 0;
   return (parseFloat(getComputedStyle(tb).top) || 0) + tb.offsetHeight;
 }
 
@@ -355,7 +359,9 @@ function stickyBottom() {
 function fitHeight() {
   const el = state.chapterEl;
   if (!el) return;
-  const h = Math.max(260, Math.floor(window.innerHeight - stickyBottom() - 24));
+  // Focus mode: everything but the slim page bar at the bottom.
+  const reserve = isFocusMode() ? (document.getElementById('focus-bar')?.offsetHeight || 28) : 24;
+  const h = Math.max(260, Math.floor(window.innerHeight - stickyBottom() - reserve));
   el.style.setProperty('--epub-h', `${h}px`);
 }
 
@@ -374,7 +380,7 @@ function applyLayout() {
 function alignWindow() {
   const el = state.chapterEl;
   if (!el) return;
-  const top = window.scrollY + el.getBoundingClientRect().top - stickyBottom() - 12;
+  const top = window.scrollY + el.getBoundingClientRect().top - stickyBottom() - (isFocusMode() ? 0 : 12);
   window.scrollTo({ top: Math.max(0, top) });
 }
 

@@ -869,6 +869,21 @@ export function initAnki(appCtx) {
   fillSelect(ui.fieldDef, s.fieldDef ? [s.fieldDef] : [], s.fieldDef, '(none)');
   fillSelect(ui.fieldSent, s.fieldSent ? [s.fieldSent] : [], s.fieldSent, '(none)');
   app.on('known-changed', renderMarkedList);
+  // Cards mined in another window (e.g. the reader window) count too.
+  let lastCountRefresh = 0;
+  window.addEventListener('focus', () => {
+    if (!connected || Date.now() - lastCountRefresh < 10000) return;
+    lastCountRefresh = Date.now();
+    refreshDailyCount();
+  });
+  // Another tab or the reader window marked, mined or synced words: follow it.
+  window.addEventListener('storage', (e) => {
+    if (![KNOWN_CACHE_KEY, LOCAL_KNOWN_KEY, LOCAL_UNKNOWN_KEY].includes(e.key)) return;
+    ankiWords = new Set(loadJSON(KNOWN_CACHE_KEY, []));
+    localKnown = new Set(loadJSON(LOCAL_KNOWN_KEY, []));
+    localUnknown = new Set(loadJSON(LOCAL_UNKNOWN_KEY, []));
+    rebuildKnown();
+  });
   ui.markedClear.addEventListener('click', () => {
     if (confirm('Remove all known/unknown marks you set by hand?')) clearLocalKnown();
   });

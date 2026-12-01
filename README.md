@@ -182,6 +182,7 @@ With no local match, the app queries `https://jisho.org/api/v1/search/words`. Ji
 - **WebSocket** (fully hands-free, even while the game has focus): install a Textractor WebSocket extension such as `textractor_websocket`, which listens on `ws://localhost:6677`. Then tick **WebSocket**. Plain-text and JSON (`{ "sentence": … }`) messages are both accepted.
 - **Manual**: paste into the box at the bottom and press **Add** or Ctrl+Enter.
 - **Text cleaner** (toggle): removes speaker brackets `【…】`, stray line breaks, and consecutive duplicate lines. The individual rules are under **Settings → Texthooker**.
+- **Open reader** opens a separate, bare window with only the text (like Nazeka's text grabber), which you can place over or beside the game. Lines hooked or typed in the main page appear there too and vice versa, and a line hooked in both windows is only added once. Words, the popup, mining and Mark known work in it as usual; known-word changes and display settings carry over between the windows. Its corner buttons are **Pause** (stop taking new lines in that window) and **Delete newest** (removes that line in both windows). Allow pop-ups for the site if the browser blocks it. As with the main page, clipboard polling only reads while that window is focused, so WebSocket is the hands-free option.
 - **Load Sample Japanese Lines** is for checking tokenization, 1T highlighting and the popup without a game. It includes a duplicate line, a speaker name and a line break, so you can see the cleaner work.
 
 ---
@@ -195,6 +196,10 @@ Open a local `.pdf`. Pages render lazily, and the transparent text layer is toke
 **Vertical text (縦書き)** is laid out as real vertical columns in the invisible text layer, so you can tap, Shift+hover and drag-select down a column (including kana). Both kinds of vertical PDF are handled: ones that use a vertical font (most publisher PDFs) and ones where each character is placed separately (many converted or OCR'd books). Drag down a column to select a phrase. The popup opens beside the column instead of over it.
 
 Some PDFs (for example ones saved through iLovePDF or Word) draw kana with fonts that carry no character data. The real text is stored separately as *ActualText*, which PDF.js ignores, so those kana would otherwise be blank. JPMiner reads the ActualText from the page itself so that kana can be looked up. Furigana (small readings beside or above the text) are left out of the text layer so they don't end up in sentences. Presentation forms such as ︑ and ⾒ are converted to 、 and 見.
+
+### Full screen
+
+**⛶** in the toolbar switches to full screen: the app bar and toolbar disappear and only the book is left, with a slim bar at the bottom showing the page (and ✕ to leave). On phones and tablets it also uses the browser's full screen, so it looks like a reader app (iPhone Safari doesn't allow this for web pages, so there the browser bars stay). Turning pages, lookups and mining work as usual. **Esc** or ✕ leaves full screen.
 
 ### EPUB
 

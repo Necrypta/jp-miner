@@ -4,7 +4,7 @@
 // handled by epub-reader.js; this module owns the shared toolbar.
 
 import { loadTokenizer, isTokenizerReady, analyzeText, createTokenElement, renderAnnotated, prepareTexts } from './tokenizer.js';
-import { attachLookup, hidePopup } from './dictionary.js';
+import { attachLookup, hidePopup, isPopupOpen } from './dictionary.js';
 import { applyActualText, cleanTextItems } from './pdf-text.js';
 import { initEpubReader, openEpub, closeEpub, isEpubOpen, goSection, epubInfo, relayoutEpub, reannotateEpub, nextPage, prevPage } from './epub-reader.js';
 
@@ -437,6 +437,7 @@ function syncToolbar() {
 }
 
 function updatePageIndicator() {
+  queueMicrotask(() => { if (ui.focusInd) ui.focusInd.textContent = ui.pageInd.textContent; });
   const epub = epubInfo();
   if (epub) {
     const sec = `§${epub.index + 1}/${epub.count}`;
@@ -513,6 +514,64 @@ export async function openPdf(file) {
 }
 
 /* ------------------------------------------------------------------------ */
+/* Full screen (focus mode)                                                  */
+/* ------------------------------------------------------------------------ */
+
+let enteredFullscreen = false;
+
+function isFocusMode() {
+  return document.documentElement.classList.contains('focus-mode');
+}
+
+/**
+ * Focus mode hides the app bar and toolbar so only the book is left, with a
+ * slim page bar at the bottom. It also asks for browser full screen where
+ * that's available (not on iPhone), so on a phone it looks like a reader app.
+ */
+function setFocusMode(on) {
+  if (on === isFocusMode()) return;
+  const root = document.documentElement;
+  root.classList.toggle('focus-mode', on);
+  hidePopup();
+  if (on) {
+    if (root.requestFullscreen && !document.fullscreenElement) {
+      root.requestFullscreen({ navigationUI: 'hide' }).then(() => { enteredFullscreen = true; }).catch(() => {});
+    }
+  } else if (document.fullscreenElement && enteredFullscreen) {
+    document.exitFullscreen().catch(() => {});
+  }
+  if (!on) enteredFullscreen = false;
+  app.emit('focus-changed', on);
+  // The page width and height change: lay the book out again.
+  requestAnimationFrame(() => {
+    if (state.doc) {
+      const keep = state.current;
+      relayout();
+      requestAnimationFrame(() => goToPage(keep));
+    } else if (isEpubOpen()) {
+      relayoutEpub();
+    }
+    updatePageIndicator();
+  });
+}
+
+function initFocusMode() {
+  ui.focus.addEventListener('click', () => setFocusMode(true));
+  ui.focusExit.addEventListener('click', () => setFocusMode(false));
+  document.addEventListener('fullscreenchange', () => {
+    // Leaving browser full screen (Esc, back gesture) also leaves focus mode.
+    if (!document.fullscreenElement && enteredFullscreen) setFocusMode(false);
+  });
+  // Esc leaves focus mode, unless it is closing the dictionary popup.
+  document.addEventListener('keydown', (e) => {
+    if (e.key !== 'Escape' || !isFocusMode() || isPopupOpen()) return;
+    if (document.querySelector('.settings-drawer.open')) return;
+    setFocusMode(false);
+  }, true);
+  app.on('mode-changed', (mode) => { if (mode !== 'pdf') setFocusMode(false); });
+}
+
+/* ------------------------------------------------------------------------ */
 /* Init                                                                      */
 /* ------------------------------------------------------------------------ */
 
@@ -536,7 +595,11 @@ export function initPdfReader(appCtx) {
     writing: $('epub-writing'),
     layout: $('epub-layout'),
     toolbar: document.querySelector('#view-pdf .toolbar'),
+    focus: $('pdf-focus'),
+    focusInd: $('focus-ind'),
+    focusExit: $('focus-exit'),
   });
+  initFocusMode();
   initEpubReader(app, { container: ui.container, onChange: syncToolbar });
   state.zoom = Number(app.settings.pdfZoom) || 1;
   ui.textView.checked = !!app.settings.pdfTextView;
