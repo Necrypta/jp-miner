@@ -64,7 +64,7 @@ The first visit downloads the kuromoji dictionary (about 17 MB, from jsDelivr) i
     "webBindPort": 8765,
     "webCorsOriginList": [
         "http://localhost",
-        "https://<username>.github.io"
+        "https://necrypta.github.io"
     ]
 }
 ```
@@ -82,7 +82,7 @@ How cards are counted: a card whose sentence has no other card today counts as *
 
 Known words sync from Anki each time the app loads and are cached in `localStorage`, so the reader also works offline. Words you mine or queue are added to the known set straight away, so the 1T highlighting updates as you go.
 
-### Reaching `http://127.0.0.1:8765` from `https://<username>.github.io`
+### Reaching `http://127.0.0.1:8765` from `https://necrypta.github.io`
 
 - **Mixed content**: browsers treat `http://127.0.0.1` and `http://localhost` as trustworthy, so an HTTPS page may call them. This works in Chrome, Edge and Firefox. It doesn't extend to a LAN IP; see section 3.
 - **Private / local network access (Chrome, Edge)**: when a public site calls a local address, Chromium may show a prompt such as *"<site> wants to look for and connect to any device on your local network"*. Choose **Allow**. If you dismissed it, open the padlock icon → **Site settings** → **Local network access** → **Allow**. Older Chromium versions send a preflight with `Access-Control-Request-Private-Network`, which current AnkiConnect answers. If requests still fail, update AnkiConnect.
@@ -114,7 +114,7 @@ New-NetFirewallRule -DisplayName "AnkiConnect" -Direction Inbound -Protocol TCP 
 
 **Mixed content with LAN IPs:** an HTTPS page such as GitHub Pages can't call `http://192.168.x.x`. Pick one of these:
 - **Recommended:** serve the app over plain HTTP on your PC with `python3 -m http.server 8000 --bind 0.0.0.0`. On the tablet, open `http://192.168.1.20:8000`, and add `"http://192.168.1.20:8000"` to `webCorsOriginList`.
-- In Chrome for Android, open site settings for `<username>.github.io` → **Insecure content** → **Allow**. You may also need to allow local network access.
+- In Chrome for Android, open site settings for `necrypta.github.io` → **Insecure content** → **Allow**. You may also need to allow local network access.
 - Skip AnkiConnect on the tablet. Use **Queue CSV**, then **Triage → Download UTF-8 CSV**, and import the file in AnkiDroid or AnkiMobile.
 
 The tablet keeps its own IndexedDB dictionary, so load the dictionary files on the tablet as well.
