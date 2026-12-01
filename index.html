@@ -314,6 +314,31 @@
         <input type="text" id="set-ws-url" placeholder="ws://localhost:6677" spellcheck="false">
       </label>
     </details>
+
+    <details class="settings-group">
+      <summary>Backup &amp; sync</summary>
+      <p class="field-help">Moves this browser's data to another device, e.g. laptop ↔ phone: settings, your known/unknown marks, the known words from Anki, custom phrases, the CSV queue and e-book positions. Dictionaries are not included; import them on each device. Your AnkiConnect API key is never saved in the file.</p>
+      <div class="btn-row">
+        <button type="button" id="backup-export" class="btn">Export backup</button>
+        <button type="button" id="backup-share" class="btn" hidden>Share…</button>
+        <label class="btn file-btn">
+          <input type="file" id="backup-file" accept=".json,application/json">
+          <span>Import backup…</span>
+        </label>
+      </div>
+      <label class="field">
+        <span>When importing</span>
+        <select id="backup-mode">
+          <option value="merge">Merge with this browser's data</option>
+          <option value="replace">Replace this browser's data</option>
+        </select>
+      </label>
+      <label class="check">
+        <input type="checkbox" id="backup-settings" checked>
+        <span>Also take settings from the backup (this device keeps its own Anki address, text hooker and sizes)</span>
+      </label>
+      <p class="muted small">Merge adds words and phrases and never removes any, so two devices can swap files both ways. Use Replace to undo removals, e.g. marks you cleared on the other device.</p>
+    </details>
   </aside>
 
   <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
