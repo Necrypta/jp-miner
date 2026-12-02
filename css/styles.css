@@ -685,6 +685,10 @@ input[type="file"] { max-width: 100%; color: var(--text-muted); }
 .dict-list .dict-move { width: 30px; min-height: 30px; font-size: 0.9rem; }
 .dict-list .dict-move:disabled { opacity: 0.3; }
 .dict-list li.dict-off .dict-name { text-decoration: line-through; color: var(--text-muted); }
+.dict-list li { flex-wrap: wrap; }
+.dict-list .dict-names { display: inline-flex; align-items: center; gap: 4px; color: var(--text-muted); white-space: nowrap; cursor: pointer; }
+.dict-list .dict-delete { width: 30px; min-height: 30px; font-size: 0.85rem; }
+.dp-name-tag { margin-left: 6px; }
 .field output { color: var(--text); font-variant-numeric: tabular-nums; }
 
 /* -------------------------------------------------------------------------

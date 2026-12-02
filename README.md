@@ -131,6 +131,7 @@ Each browser keeps its own data, so the app doesn't sync between your laptop and
 The file holds:
 - settings
 - your known/unknown marks
+- your names ("This is a name" / "Not a name")
 - the known words last synced from Anki, so the phone highlights 1T sentences even without AnkiConnect
 - custom phrases
 - the CSV queue
@@ -162,10 +163,28 @@ Open **Settings → Dictionary** and choose files, or drop them onto the box. It
 **Several dictionaries**: every imported dictionary is listed under **Settings → Dictionary**.
 - Untick one to stop using it.
 - Use ↑ / ↓ to set the order: the top one is shown first.
+- 🗑 deletes one dictionary (for example to re-import a newer version) and leaves the others in place.
 - When a word has entries in several dictionaries, the popup shows a chip per dictionary (plus **All**) so you can switch between them. Your last choice is remembered.
 - Loose `term_bank_*.json` files selected together with their `index.json` are grouped under the dictionary's title.
 
-Entries are stored in IndexedDB in this browser. Lookups stay instant and work offline after one import per device. Large dictionaries take a minute or two to import; a progress bar shows how far along it is. Importing the same dictionary twice is refused; use **Clear local dictionary** first to re-import. Zip import needs a browser with `DecompressionStream`: Chrome/Edge 80+, Firefox 113+ or Safari 16.4+.
+Entries are stored in IndexedDB in this browser. Lookups stay instant and work offline after one import per device. Large dictionaries take a minute or two to import; a progress bar shows how far along it is. Importing the same dictionary twice is refused; delete it with 🗑 first to re-import it. Zip import needs a browser with `DecompressionStream`: Chrome/Edge 80+, Firefox 113+ or Safari 16.4+.
+
+### Names (JMnedict)
+
+Import the Yomitan build of **JMnedict** like any other dictionary. It is recognised as a **names dictionary** from its title or its name tags, and its row gets **Names** ticked. Untick it if the detection is wrong, or tick it for another names dictionary. A JMnedict imported before this feature existed is detected once on the next load.
+
+A names dictionary is kept apart from your word dictionaries:
+- **Names are never underlined** and never count toward 1T/2T, so you never mine them. A known name still gives a sentence context, so 「比企谷は呟いた。」 is 1T for 呟く.
+- **Split names are joined.** The tokenizer often breaks names it doesn't know into pieces (比企 + 谷, 涼 + 宮). Up to four neighbouring kanji/katakana pieces are joined back when the result is a JMnedict name.
+- **Words beat names.** JMnedict lists many ordinary words as names too (桜, 光, 大家), so a word in your other dictionaries stays a word.
+- **Honorifics.** Before さん, くん, ちゃん, 様, 氏, 先輩 and similar, a JMnedict name counts as a name even if it is also a word (桜さん). Family and role words never count, whatever follows them (母さん, 大家さん, 王子様, 店員さん). An unknown word before an honorific is taken as a name even without JMnedict (ユウキくん).
+- **Popup.** On a name, the JMnedict entry comes first and is tagged *name*. On a word, name entries come after the word's entries.
+
+Fix mistakes from the popup:
+- **This is a name** on an underlined word turns it into a name. For a name the tokenizer splits up, select the whole name first.
+- **Not a name** on a name makes it a word again.
+
+Both lists are under **Settings → Dictionary → Your names**, where ✕ undoes an entry, and they travel with **Backup & sync**.
 
 ### Online fallback
 With no local match, the app queries `https://jisho.org/api/v1/search/words`. Jisho doesn't send CORS headers, so the app tries a direct request first and then goes through the **CORS proxy prefix** in settings. The default is `https://corsproxy.io/?url=`; `https://api.allorigins.win/raw?url=` also works. `{url}` placeholders are supported as well. The proxy sees the words you look up, so load a local dictionary if that matters to you. You can turn the fallback off in settings.
