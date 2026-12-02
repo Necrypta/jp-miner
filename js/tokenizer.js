@@ -798,18 +798,21 @@ const MIN_CLAUSE_CHARS = 6;
  * Clauses shorter than MIN_CLAUSE_CHARS (しかし、 / ふと、 / その時、) join the
  * next clause; a short last clause joins the previous one.
  */
-function splitClauses(span, tokens) {
-  const bounds = [span.start];
-  for (const tk of tokens) if (CLAUSE_DELIM_RE.test(tk.surface)) bounds.push(tk.end);
-  bounds.push(span.end);
+/**
+ * Clause ranges of `text` (offsets relative to it) from the given split points:
+ * pieces shorter than MIN_CLAUSE_CHARS join the next piece, a short last piece
+ * joins the previous one.
+ */
+function mergeClauses(text, cuts) {
+  const bounds = [0, ...cuts, text.length];
   const raw = [];
   for (let i = 0; i + 1 < bounds.length; i++) {
     const start = bounds[i];
     const end = bounds[i + 1];
-    if (end > start && span.text.slice(start - span.start, end - span.start).trim()) raw.push({ start, end });
+    if (end > start && text.slice(start, end).trim()) raw.push({ start, end });
   }
-  if (!raw.length) raw.push({ start: span.start, end: span.end });
-  const size = (c) => span.text.slice(c.start - span.start, c.end - span.start).replace(CLAUSE_NOISE_RE, '').length;
+  if (!raw.length) raw.push({ start: 0, end: text.length });
+  const size = (c) => text.slice(c.start, c.end).replace(CLAUSE_NOISE_RE, '').length;
   const merged = [];
   let pending = null;
   for (const c of raw) {
@@ -820,8 +823,29 @@ function splitClauses(span, tokens) {
     if (merged.length) merged[merged.length - 1].end = pending.end;
     else merged.push(pending);
   }
-  merged[0].start = span.start;
-  merged[merged.length - 1].end = span.end;
+  merged[0].start = 0;
+  merged[merged.length - 1].end = text.length;
+  return merged;
+}
+
+const CLAUSE_DELIM_CHARS_RE = /[、，,､；;：:]+/g;
+
+/**
+ * Clause ranges of plain text, without the tokenizer (used to count today's
+ * cards per clause). Same rules as the highlighting.
+ * @returns {Array<{start:number,end:number}>}
+ */
+export function clauseSpans(text) {
+  const t = String(text || '');
+  const cuts = [];
+  for (const m of t.matchAll(CLAUSE_DELIM_CHARS_RE)) cuts.push(m.index + m[0].length);
+  return mergeClauses(t, cuts.filter((c) => c < t.length));
+}
+
+function splitClauses(span, tokens) {
+  const cuts = [];
+  for (const tk of tokens) if (CLAUSE_DELIM_RE.test(tk.surface)) cuts.push(tk.end - span.start);
+  const merged = mergeClauses(span.text, cuts).map((c) => ({ start: c.start + span.start, end: c.end + span.start }));
 
   const clauses = merged.map((c) => ({ start: c.start, end: c.end, tokens: [] }));
   let ci = 0;

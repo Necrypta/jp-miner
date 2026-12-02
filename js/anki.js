@@ -2,7 +2,7 @@
 // AnkiConnect client (deck/model/field discovery, known-word sync, daily cap,
 // note export, triage helpers) and the offline CSV queue.
 
-import { normalizeHeadwords, stripHtml, setForcedUnknown } from './tokenizer.js';
+import { normalizeHeadwords, stripHtml, setForcedUnknown, clauseSpans } from './tokenizer.js';
 
 const KNOWN_CACHE_KEY = 'jpminer.knownWords';
 const LOCAL_KNOWN_KEY = 'jpminer.localKnown';
@@ -17,7 +17,7 @@ let app = null;
 let connected = false;
 let todayCount = 0;
 // Context sentences of today's notes (normalized) → number of notes. Two or
-// more cards from one sentence are a 2T pair; a lone card counts as 1T.
+// more cards from one clause of a sentence are a 2T pair; a lone card counts as 1T.
 let todaySentences = new Map();
 let ankiWords = new Set();
 let localKnown = new Set();
@@ -204,6 +204,30 @@ export function sentenceKey(sentence) {
   return stripHtml(String(sentence || '')).replace(/[\s\u3000]+/g, '');
 }
 
+/**
+ * Key for counting today's cards: the sentence plus the clause the mined word
+ * is in, found from the bolded word in the sentence (or the word itself).
+ * Cards sharing a key are a 2T pair; cards from different clauses of one
+ * sentence each count as 1T.
+ * @param {string} sentence sentence field (HTML with <b>word</b>) or plain text
+ * @param {string} [word]
+ */
+export function cardKey(sentence, word = '') {
+  const html = String(sentence || '');
+  const key = sentenceKey(html);
+  if (!key) return '';
+  let offset = -1;
+  const b = html.search(/<b[\s>]/i);
+  if (b >= 0) offset = sentenceKey(html.slice(0, b)).length;
+  if (offset < 0 && word) offset = key.indexOf(sentenceKey(word));
+  if (offset < 0) return key;
+  const clauses = clauseSpans(key);
+  if (clauses.length < 2) return key;
+  let idx = 0;
+  while (idx + 1 < clauses.length && offset >= clauses[idx + 1].start) idx++;
+  return `${key}#${idx}`;
+}
+
 /** Daily limits: the 2T limit (even, ≤ cap) and the 1T limit (cap − 2T). */
 export function capLimits() {
   const cap = Number(app?.settings.dailyCap) || 20;
@@ -213,7 +237,7 @@ export function capLimits() {
   return { cap, oneT: cap - twoT, twoT };
 }
 
-/** Cards mined today as 1T and as 2T (cards whose sentence has another card today). */
+/** Cards mined today as 1T and as 2T (cards whose sentence clause has another card today). */
 export function tierCounts() {
   let twoT = 0;
   for (const n of todaySentences.values()) if (n >= 2) twoT += n;
@@ -221,20 +245,21 @@ export function tierCounts() {
 }
 
 /**
- * How mining one more card from this sentence counts.
- * A second card from a sentence that already has one today makes a 2T pair
+ * How mining one more card from this sentence clause counts.
+ * A second card from a clause that already has one today makes a 2T pair
  * (the first card moves from 1T to 2T). The first card from a 2T sentence
  * counts as 1T until its pair is mined, so mining just one word of a 2T
  * sentence never uses up the 2T limit; if the 1T limit is full it may still
  * start a pair while the 2T limit has room for one.
- * @param {string} sentence
- * @param {boolean} is2T the sentence is highlighted as 2T
+ * @param {string} sentence the sentence as it will be sent (with the word in <b>)
+ * @param {boolean} is2T the word's clause is highlighted as 2T
+ * @param {string} [word]
  * @returns {{tier:'1T'|'2T', reached:boolean, pairStart:boolean}}
  */
-export function capStatus(sentence, is2T = false) {
+export function capStatus(sentence, is2T = false, word = '') {
   const lim = capLimits();
   const c = tierCounts();
-  const prior = todaySentences.get(sentenceKey(sentence)) || 0;
+  const prior = todaySentences.get(cardKey(sentence, word)) || 0;
   if (prior >= 1 && lim.twoT > 0) {
     return { tier: '2T', reached: c.twoT + (prior === 1 ? 2 : 1) > lim.twoT, pairStart: false };
   }
@@ -471,7 +496,7 @@ export function updateBadge() {
   ui.badge.classList.toggle('offline', !connected);
   const total = `${todayCount} / ${cap} cards today`;
   ui.badge.title = connected
-    ? (todayCount >= cap ? `${total} — daily cap reached, consider stopping for today.` : `${total} (added:1 in the target deck). 2T = two cards from one sentence.`)
+    ? (todayCount >= cap ? `${total} — daily cap reached, consider stopping for today.` : `${total} (added:1 in the target deck). 2T = two cards from one clause of a sentence.`)
     : `${total} — AnkiConnect not connected, count reflects this session only`;
   app.emit('cap-changed', { count: todayCount, cap, reached: todayCount >= cap });
 }
@@ -487,8 +512,9 @@ export async function refreshDailyCount() {
     if (field && ids.length) {
       const infos = [];
       for (const batch of chunk(ids, 200)) infos.push(...await invoke('notesInfo', { notes: batch }, 30000));
+      const wordField = app.settings.fieldWord;
       for (const info of infos) {
-        const key = sentenceKey(info?.fields?.[field]?.value);
+        const key = cardKey(info?.fields?.[field]?.value, stripHtml(info?.fields?.[wordField]?.value || ''));
         if (key) sentences.set(key, (sentences.get(key) || 0) + 1);
       }
     }
@@ -692,7 +718,7 @@ export async function addMinedNote(entry) {
   saveJSON(KNOWN_CACHE_KEY, [...ankiWords]);
   rebuildKnown();
   todayCount += 1;
-  const key = sentenceKey(entry.sentence);
+  const key = cardKey(entry.sentence, entry.word);
   if (key) todaySentences.set(key, (todaySentences.get(key) || 0) + 1);
   updateBadge();
   app.emit('note-added', { id, entry });
