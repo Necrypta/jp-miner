@@ -17,6 +17,8 @@ const KEYS = {
   knownWords: 'jpminer.knownWords',
   localKnown: 'jpminer.localKnown',
   localUnknown: 'jpminer.localUnknown',
+  names: 'jpminer.names',
+  notNames: 'jpminer.notNames',
   customPhrases: 'jpminer.customPhrases',
   csvQueue: 'jpminer.csvQueue',
   epubPos: 'jpminer.epubPos',
@@ -103,6 +105,7 @@ function summarize(data) {
   const parts = [
     `${n(data.localKnown)} known and ${n(data.localUnknown)} unknown marks`,
     `${n(data.knownWords).toLocaleString()} words from Anki`,
+    `${n(data.names) + n(data.notNames)} name entries`,
     `${n(data.customPhrases)} custom phrases`,
     `${n(data.csvQueue)} queued cards`,
     `${Object.keys(asObject(data.epubPos)).length} e-book positions`,
@@ -124,6 +127,8 @@ function mergeSettings(current, incoming) {
 export function applyBackup(data, { replace = false, settings = true } = {}) {
   const inKnown = asArray(data.localKnown).filter((w) => typeof w === 'string');
   const inUnknown = asArray(data.localUnknown).filter((w) => typeof w === 'string');
+  const inNames = asArray(data.names).filter((w) => typeof w === 'string');
+  const inNotNames = asArray(data.notNames).filter((w) => typeof w === 'string');
   const inAnki = asArray(data.knownWords).filter((w) => typeof w === 'string');
   const inPhrases = asArray(data.customPhrases);
   const inQueue = asArray(data.csvQueue).filter((q) => q && typeof q.word === 'string');
@@ -132,6 +137,8 @@ export function applyBackup(data, { replace = false, settings = true } = {}) {
   if (replace) {
     write(KEYS.localKnown, inKnown);
     write(KEYS.localUnknown, inUnknown);
+    write(KEYS.names, inNames);
+    write(KEYS.notNames, inNotNames);
     write(KEYS.knownWords, inAnki);
     write(KEYS.customPhrases, inPhrases);
     write(KEYS.csvQueue, inQueue);
@@ -144,6 +151,14 @@ export function applyBackup(data, { replace = false, settings = true } = {}) {
     for (const w of inUnknown) { unknown.add(w); known.delete(w); }
     write(KEYS.localKnown, [...known]);
     write(KEYS.localUnknown, [...unknown]);
+
+    // Names: the same, for "This is a name" / "Not a name".
+    const names = new Set(asArray(read(KEYS.names, [])));
+    const notNames = new Set(asArray(read(KEYS.notNames, [])));
+    for (const w of inNames) { names.add(w); notNames.delete(w); }
+    for (const w of inNotNames) { notNames.add(w); names.delete(w); }
+    write(KEYS.names, [...names]);
+    write(KEYS.notNames, [...notNames]);
 
     // Anki words: union until this device next syncs with Anki.
     write(KEYS.knownWords, [...new Set([...asArray(read(KEYS.knownWords, [])), ...inAnki])]);

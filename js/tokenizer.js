@@ -315,6 +315,92 @@ export function setForcedUnknown(words) {
   forcedUnknown = words instanceof Set ? words : new Set(words);
 }
 
+/* ---- Names (JMnedict and the user's own list) ---- */
+
+// Headwords of the names dictionaries (JMnedict), kept apart from vocabulary.
+let nameTerms = new Set();
+// Names the user added ("This is a name") / rejected ("Not a name").
+let customNames = new Set();
+let notNames = new Set();
+const MAX_NAME_TOKENS = 4;
+const NAME_TEXT_RE = /^[\p{Script=Han}々〆ヶァ-ヺー・]+$/u;
+// Honorifics after a name: さん/くん/ちゃん/様/氏 are tagged 接尾/人名 by IPADIC.
+const HONORIFIC_WORDS = new Set(['さん', 'くん', '君', 'ちゃん', '様', 'さま', 'たん', '氏', '殿', '嬢', '先輩', '先生', 'センパイ', 'はん']);
+// Family, role and title words that take さん/様 but aren't names, even where
+// JMnedict also lists them as a surname (大家さん, 王子様, 姫様).
+const NOT_NAME_BEFORE_HONORIFIC = new Set([
+  '母', '父', '兄', '姉', '弟', '妹', '祖母', '祖父', '叔母', '叔父', '伯母', '伯父', '奥', '嫁', '婆', '爺', '娘', '息子', '孫',
+  '皆', '王', '神', '仏', '客', '旦那', '坊', '主', '主人', '奥方', '若', '殿', '姫', '王子', '王女', '女王', '皇子', '皇女', '姫君',
+  '大家', '女将', '親分', '親方', '師匠', '社長', '部長', '課長', '店長', '店員', '院長', '校長', '会長', '隊長', '艦長', '船長',
+  '刑事', '警部', '博士', '先生', '先輩', '魔王', '勇者', '聖女', '陛下', '殿下', '閣下', '兄貴', '姉貴', '赤', '赤ちゃん',
+]);
+
+/** Provide the names dictionary's headwords (empty when none is imported or enabled). */
+export function setNameTerms(terms) {
+  nameTerms = terms instanceof Set ? terms : new Set(terms);
+}
+
+/** Provide the user's own name list and rejected names. */
+export function setNameOverrides(names, rejected) {
+  customNames = new Set(names || []);
+  notNames = new Set(rejected || []);
+}
+
+export function hasNameTerm(term) {
+  return nameTerms.has(term) || customNames.has(term);
+}
+
+function isHonorific(t) {
+  if (!t) return false;
+  if (t.pos === '名詞' && t.pos_detail_1 === '接尾' && t.pos_detail_2 === '人名') return true;
+  return HONORIFIC_WORDS.has(t.surface_form);
+}
+
+/** A token that can be (part of) a name: kanji/katakana only. */
+function nameablePiece(t) {
+  return NAME_TEXT_RE.test(t.surface_form) && t.pos !== '記号' && !(t.pos === '名詞' && t.pos_detail_1 === '数');
+}
+
+/** A vocabulary word (dictionary headword, or a word IPADIC knows that isn't a proper noun). */
+function isVocab(text, run) {
+  if (dictionaryTerms.has(text)) return true;
+  if (run.length === 1) {
+    const t = run[0].t;
+    if (dictionaryTerms.has(lemma(t))) return true;
+    return t.word_type === 'KNOWN' && !isProperNoun(t);
+  }
+  // Without a dictionary match, a run of ordinary words is a compound (運転+手), not a name.
+  return !dictionaryTerms.size && run.every((x) => x.t.word_type === 'KNOWN' && !isProperNoun(x.t));
+}
+
+/**
+ * Longest name starting at item i, joining up to MAX_NAME_TOKENS pieces
+ * (比企+谷 → 比企谷). Vocabulary wins over names (桜 is a word), except right
+ * before an honorific (桜さん). Unknown words before an honorific are names
+ * even without a names dictionary (ユウキくん).
+ * @returns {{end:number, name:string}|null}
+ */
+function matchName(items, i) {
+  if (!nameablePiece(items[i].t)) return null;
+  const prev = items[i - 1] && items[i - 1].t;
+  const afterPrefix = prev && prev.pos === '接頭詞' && /^[おご御]$/.test(prev.surface_form);
+  let last = i;
+  while (last + 1 < items.length && last + 1 - i < MAX_NAME_TOKENS && nameablePiece(items[last + 1].t)
+    && !isHonorific(items[last + 1].t) && items[last + 1].local === items[last].local + items[last].surface.length) last += 1;
+  for (let j = last; j >= i; j--) {
+    const run = items.slice(i, j + 1);
+    const name = run.map((x) => x.surface).join('');
+    if (notNames.has(name) || forcedUnknown.has(name)) continue;
+    if (customNames.has(name)) return { end: j, name };
+    const honorific = !afterPrefix && isHonorific(items[j + 1] && items[j + 1].t) && !NOT_NAME_BEFORE_HONORIFIC.has(name);
+    const vocab = isVocab(name, run);
+    if (nameTerms.has(name) && (!vocab || honorific)) return { end: j, name };
+    if (honorific && !vocab) return { end: j, name };
+    if (j === i && isProperNoun(run[0].t) && NAME_DETAIL.has(run[0].t.pos_detail_2)) return { end: j, name };
+  }
+  return null;
+}
+
 export function isProperNoun(tok) {
   return tok.pos === '名詞' && tok.pos_detail_1 === '固有名詞';
 }
@@ -594,6 +680,29 @@ function analyzeSpan(span, knownSet, exclude, noPhrases = false) {
       i = m.end + 1;
       continue;
     }
+    const nm = matchName(items, i);
+    if (nm) {
+      const run = items.slice(i, nm.end + 1);
+      tokens.push({
+        surface: nm.name,
+        base: nm.name,
+        reading: run.map((x) => (x.t.reading && x.t.reading !== '*' ? katakanaToHiragana(x.t.reading) : katakanaToHiragana(x.surface))).join(''),
+        pos: '名詞',
+        posDetail: '固有名詞',
+        start: span.start + run[0].local,
+        end: span.start + run[run.length - 1].local + run[run.length - 1].surface.length,
+        isContent: false,
+        isUnknown: false,
+        isProper: true,
+        isName: true,
+        isPhrase: false,
+        clickable: true,
+        isTarget: false,
+        isTarget2: false,
+      });
+      i = nm.end + 1;
+      continue;
+    }
     const fix = matchDictionaryFix(items, i);
     if (fix) {
       const run = items.slice(i, fix.end + 1);
@@ -720,6 +829,7 @@ export function createTokenElement(tok, text, sentence, markSentence = false) {
     if (tok.isTarget) span.classList.add('tok-target');
     if (tok.isTarget2) span.classList.add('tok-target2');
     if (tok.isPhrase) span.classList.add('tok-phrase');
+    if (tok.isName) span.classList.add('tok-name');
     span.dataset.base = tok.base;
     span.dataset.offset = String(tok.start - sentence.start);
     span.dataset.surface = tok.surface;

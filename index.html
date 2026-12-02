@@ -278,6 +278,12 @@
       <div id="dict-progress" class="progress" hidden><div></div></div>
       <p id="dict-status" class="muted small">No local dictionary loaded.</p>
       <ul id="dict-list" class="dict-list"></ul>
+      <p class="muted small">Tick <strong>Names</strong> on a names dictionary such as JMnedict (detected automatically on import). Its words are treated as names: never underlined, never counted toward 1T/2T. A word that is also in your other dictionaries stays a word (桜), unless an honorific follows (桜さん).</p>
+      <details class="help-box marked-box">
+        <summary>Your names (<span id="name-count">0</span>)</summary>
+        <p class="muted small">Words you marked with "This is a name" or "Not a name" in the popup. To add a name the tokenizer splits up, select the whole name and press "This is a name". ✕ removes an entry.</p>
+        <ul id="name-list" class="marked-list"></ul>
+      </details>
       <div class="btn-row">
         <button type="button" id="dict-clear" class="btn btn-ghost">Clear local dictionary</button>
       </div>

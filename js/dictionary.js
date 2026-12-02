@@ -2,7 +2,7 @@
 // Hybrid dictionary: offline IndexedDB (Yomitan term banks / JMdict JSON) with an
 // online Jisho fallback, plus the floating lookup popup with mining actions.
 
-import { katakanaToHiragana, hiraganaToKatakana, setPhrases, setDictionaryTerms, hasDictionaryTerm, analyzeSentenceAsync } from './tokenizer.js';
+import { katakanaToHiragana, hiraganaToKatakana, setPhrases, setDictionaryTerms, hasDictionaryTerm, analyzeSentenceAsync, setNameTerms, setNameOverrides } from './tokenizer.js';
 import { deinflect, termsToTry, posAllowsType } from './deinflect.js';
 import { addMinedNote, queueCsv, capStatus, capLimits, addLocalKnown, markUnknown } from './anki.js';
 import { listZipEntries, readZipEntryText } from './zip.js';
@@ -207,9 +207,176 @@ async function refreshPhrases() {
       await setMeta('terms', terms);
     }
   } catch { /* no IndexedDB */ }
+  let names = [];
+  try {
+    const files = (await getMeta('files')) || [];
+    nameSources = new Set(files.filter((f) => f.names).map(fileSource));
+    if (files.some((f) => f.names && dictEnabled(fileSource(f)))) names = (await getMeta('nameTerms')) || [];
+  } catch { /* no IndexedDB */ }
   setPhrases([...fromDict, ...getCustomPhrases()]);
   setDictionaryTerms(new Set(terms || []));
+  setNameTerms(new Set(names));
+  applyNameOverrides();
   app.emit('known-changed');
+}
+
+/* ---- The user's own names ("This is a name" / "Not a name") ---- */
+
+const NAMES_KEY = 'jpminer.names';
+const NOT_NAMES_KEY = 'jpminer.notNames';
+let nameSources = new Set();
+
+function readList(key) {
+  try {
+    const v = JSON.parse(localStorage.getItem(key) || '[]');
+    return Array.isArray(v) ? v.filter((x) => typeof x === 'string' && x) : [];
+  } catch {
+    return [];
+  }
+}
+
+function writeList(key, list) {
+  try { localStorage.setItem(key, JSON.stringify([...new Set(list)])); } catch { /* quota */ }
+}
+
+function applyNameOverrides() {
+  setNameOverrides(readList(NAMES_KEY), readList(NOT_NAMES_KEY));
+  renderNameList();
+}
+
+/** Treat text as a name (on) or never as a name (off). */
+export function setIsName(text, on) {
+  const names = readList(NAMES_KEY).filter((n) => n !== text);
+  const not = readList(NOT_NAMES_KEY).filter((n) => n !== text);
+  if (on) names.push(text); else not.push(text);
+  writeList(NAMES_KEY, names);
+  writeList(NOT_NAMES_KEY, not);
+  applyNameOverrides();
+  app.emit('known-changed');
+}
+
+/** Forget a name override either way. */
+function clearNameOverride(text) {
+  writeList(NAMES_KEY, readList(NAMES_KEY).filter((n) => n !== text));
+  writeList(NOT_NAMES_KEY, readList(NOT_NAMES_KEY).filter((n) => n !== text));
+  applyNameOverrides();
+  app.emit('known-changed');
+}
+
+function renderNameList() {
+  if (!ui.nameList) return;
+  const names = readList(NAMES_KEY).map((n) => [n, true]);
+  const not = readList(NOT_NAMES_KEY).map((n) => [n, false]);
+  const all = [...names, ...not];
+  if (ui.nameCount) ui.nameCount.textContent = String(all.length);
+  ui.nameList.textContent = '';
+  for (const [text, isName] of all) {
+    ui.nameList.appendChild(el('li', {}, [
+      el('span', { lang: 'ja', text }),
+      el('span', { class: `tag ${isName ? 'good' : ''}`, text: isName ? 'name' : 'not a name' }),
+      el('button', { type: 'button', class: 'icon-btn', text: '✕', title: 'Remove', 'aria-label': `Remove ${text}`, onclick: () => clearNameOverride(text) }),
+    ]));
+  }
+}
+
+/* ---- Rebuilding the headword lists; deleting one dictionary ---- */
+
+/**
+ * Re-read every stored entry to rebuild the word, name and phrase lists,
+ * deleting the entries of `remove` on the way.
+ */
+async function rebuildTermLists({ remove = null } = {}) {
+  const db = await openDb();
+  const files = (await getMeta('files')) || [];
+  const names = new Set(files.filter((f) => f.names).map(fileSource));
+  const terms = new Set();
+  const nameTerms = new Set();
+  const phrases = new Set();
+  const total = await countTerms();
+  const CHUNK = 20000;
+  let last = null;
+  let seen = 0;
+  for (;;) {
+    const range = last === null ? null : IDBKeyRange.lowerBound(last, true);
+    const recs = await reqToPromise(db.transaction(TERMS).objectStore(TERMS).getAll(range, CHUNK));
+    if (!recs.length) break;
+    last = recs[recs.length - 1].id;
+    const dead = [];
+    const words = [];
+    for (const r of recs) {
+      const src = r.source || LOCAL_SOURCE;
+      if (remove !== null && src === remove) dead.push(r.id);
+      else if (names.has(src)) nameTerms.add(r.term);
+      else { terms.add(r.term); words.push(r); }
+    }
+    for (const ph of collectPhrases(words)) phrases.add(ph);
+    if (dead.length) {
+      const tx = db.transaction(TERMS, 'readwrite');
+      const store = tx.objectStore(TERMS);
+      for (const id of dead) store.delete(id);
+      await txDone(tx);
+    }
+    seen += recs.length;
+    setDictProgress(total ? seen / total : 1);
+    setDictStatus(`${remove !== null ? 'Removing' : 'Updating'}… ${seen.toLocaleString()} / ${total.toLocaleString()} entries`);
+    if (recs.length < CHUNK) break;
+  }
+  await setMeta('terms', [...terms]);
+  await setMeta('nameTerms', [...nameTerms]);
+  await setMeta('phrases', [...phrases]);
+}
+
+async function withDictBusy(fn) {
+  setDictBusy(true);
+  try {
+    await fn();
+  } finally {
+    setDictBusy(false);
+    lookupCache.clear();
+    await refreshDictStatus();
+    await refreshPhrases();
+  }
+}
+
+/** Delete one imported dictionary's entries. */
+export async function deleteDictionary(source) {
+  await withDictBusy(async () => {
+    const files = ((await getMeta('files')) || []).filter((f) => fileSource(f) !== source);
+    await setMeta('files', files);
+    await rebuildTermLists({ remove: source });
+    const s = app.settings;
+    if (Array.isArray(s.dictOrder)) s.dictOrder = s.dictOrder.filter((x) => x !== source);
+    if (Array.isArray(s.dictDisabled)) s.dictDisabled = s.dictDisabled.filter((x) => x !== source);
+    app.saveSettings();
+  });
+}
+
+/** Mark a dictionary as a names dictionary (JMnedict) or as an ordinary one. */
+export async function setNamesDictionary(source, on) {
+  await withDictBusy(async () => {
+    const files = (await getMeta('files')) || [];
+    for (const f of files) if (fileSource(f) === source) f.names = on;
+    await setMeta('files', files);
+    await rebuildTermLists();
+  });
+}
+
+/** Dictionaries imported before names were kept apart: detect JMnedict by its title once. */
+async function migrateNames() {
+  try {
+    if ((await getMeta('namesVersion')) === 1) return;
+    const files = (await getMeta('files')) || [];
+    let found = false;
+    for (const f of files) {
+      if (f.names === undefined) f.names = isNamesTitle(fileSource(f)) || isNamesTitle(f.name);
+      if (f.names) found = true;
+    }
+    if (files.length) await setMeta('files', files);
+    if (found) await withDictBusy(() => rebuildTermLists());
+    await setMeta('namesVersion', 1);
+  } catch (err) {
+    console.warn('Names migration failed', err);
+  }
 }
 
 /* ------------------------------------------------------------------------ */
@@ -441,10 +608,35 @@ export function parseDictionaryJson(data, source) {
 
 let importPhrases = new Set();
 let importTerms = new Set();
+let importNameTerms = new Set();
 
-async function storeRecords(records, label, done, total) {
-  for (const phrase of collectPhrases(records)) importPhrases.add(phrase);
-  for (const r of records) importTerms.add(r.term);
+/* ---- Names dictionaries (JMnedict) ---- */
+
+// JMnedict name-type tags (Yomitan builds and jmdict-simplified codes).
+const NAME_TAGS = new Set(['surname', 'given', 'fem', 'masc', 'person', 'place', 'unclass', 'company', 'organization',
+  'station', 'product', 'work', 'group', 'char', 'creat', 'dei', 'doc', 'ev', 'fict', 'leg', 'myth', 'obj', 'oth',
+  'relig', 'serv', 'ship', 'name', 'name-fem', 'name-masc', 'name-given', 'name-surname', 'name-place']);
+const NAMES_TITLE_RE = /jmnedict|enamdict|\bnames?\b|人名/i;
+
+export function isNamesTitle(title) {
+  return NAMES_TITLE_RE.test(String(title || ''));
+}
+
+/** Whether parsed records look like a names dictionary (most entries carry a name-type tag). */
+export function looksLikeNames(records) {
+  const sample = records.slice(0, 500);
+  if (sample.length < 20) return false;
+  const named = sample.filter((r) => recordLabels(r).some((l) => NAME_TAGS.has(String(l).toLowerCase()))).length;
+  return named / sample.length >= 0.6;
+}
+
+async function storeRecords(records, label, done, total, names = false) {
+  if (names) {
+    for (const r of records) importNameTerms.add(r.term);
+  } else {
+    for (const phrase of collectPhrases(records)) importPhrases.add(phrase);
+    for (const r of records) importTerms.add(r.term);
+  }
   for (let i = 0; i < records.length; i += WRITE_BATCH) {
     await putBatch(records.slice(i, i + WRITE_BATCH));
     setDictStatus(`Importing ${label}: ${Math.min(i + WRITE_BATCH, records.length).toLocaleString()} / ${records.length.toLocaleString()} entries…`);
@@ -487,15 +679,17 @@ async function importZip(file, loaded) {
     throw new Error(`"${label}" is already imported. Clear the local dictionary first to re-import it.`);
   }
   let count = 0;
+  let names = isNamesTitle(title);
   for (let i = 0; i < jsonFiles.length; i++) {
     const entry = jsonFiles[i];
     setDictStatus(`Unzipping ${base(entry.name)} (${i + 1}/${jsonFiles.length})…`);
     const parsed = parseJsonText(await readZipEntryText(file, entry), entry.name, title);
-    await storeRecords(parsed.records, `${title} ${i + 1}/${jsonFiles.length}`, i + 1, jsonFiles.length);
+    if (i === 0 && !names) names = looksLikeNames(parsed.records);
+    await storeRecords(parsed.records, `${title} ${i + 1}/${jsonFiles.length}`, i + 1, jsonFiles.length, names);
     count += parsed.records.length;
     await new Promise((r) => setTimeout(r, 0)); // let the page breathe between banks
   }
-  loaded.push({ name: label, kind: 'yomitan-zip', count, source: title });
+  loaded.push({ name: label, kind: 'yomitan-zip', count, source: title, names });
   return count;
 }
 
@@ -514,6 +708,7 @@ export async function loadDictionaryFiles(files) {
   const loaded = (await getMeta('files')) || [];
   importPhrases = new Set();
   importTerms = new Set();
+  importNameTerms = new Set();
   setDictBusy(true);
   try {
     for (let fi = 0; fi < list.length; fi++) {
@@ -534,16 +729,17 @@ export async function loadDictionaryFiles(files) {
           if (isBank && batchTitle && loaded.some((d) => d.source === batchTitle && d !== batchRow)) {
             throw new Error(`"${batchTitle}" is already imported. Clear the local dictionary first to re-import it.`);
           }
-          await storeRecords(parsed.records, file.name, fi + 1, list.length);
+          const names = batchRow ? batchRow.names : (isNamesTitle(source) || isNamesTitle(parsed.title) || looksLikeNames(parsed.records));
+          await storeRecords(parsed.records, file.name, fi + 1, list.length, names);
           added += parsed.records.length;
           if (isBank && batchTitle) {
             if (!batchRow) {
-              batchRow = { name: batchTitle, kind: 'yomitan-json', count: 0, source: batchTitle };
+              batchRow = { name: batchTitle, kind: 'yomitan-json', count: 0, source: batchTitle, names };
               loaded.push(batchRow);
             }
             batchRow.count += parsed.records.length;
           } else {
-            loaded.push({ name: parsed.title || file.name, kind: parsed.kind, count: parsed.records.length, source });
+            loaded.push({ name: parsed.title || file.name, kind: parsed.kind, count: parsed.records.length, source, names });
           }
         }
       } catch (err) {
@@ -559,9 +755,15 @@ export async function loadDictionaryFiles(files) {
       const existing = (await getMeta('terms')) || (await buildTermList());
       await setMeta('terms', [...new Set([...existing, ...importTerms])]);
     }
+    await setMeta('namesVersion', 1);
+    if (importNameTerms.size) {
+      const existing = (await getMeta('nameTerms')) || [];
+      await setMeta('nameTerms', [...new Set([...existing, ...importNameTerms])]);
+    }
   } finally {
     importPhrases = new Set();
     importTerms = new Set();
+    importNameTerms = new Set();
     setDictBusy(false);
     lookupCache.clear();
     await refreshDictStatus();
@@ -605,7 +807,11 @@ function renderDictList(files) {
   const sources = [...new Set(files.map(fileSource))];
   sources.sort((x, y) => dictRank(x) - dictRank(y));
   const counts = new Map();
-  for (const f of files) counts.set(fileSource(f), (counts.get(fileSource(f)) || 0) + Number(f.count || 0));
+  const namesFlag = new Map();
+  for (const f of files) {
+    counts.set(fileSource(f), (counts.get(fileSource(f)) || 0) + Number(f.count || 0));
+    if (f.names) namesFlag.set(fileSource(f), true);
+  }
   ui.dictList.textContent = '';
   const save = (order, disabled) => {
     app.settings.dictOrder = order;
@@ -624,6 +830,7 @@ function renderDictList(files) {
         const disabled = new Set(dictPrefs().disabled);
         if (toggle.checked) disabled.delete(src); else disabled.add(src);
         save(sources, disabled);
+        if (namesFlag.get(src)) refreshPhrases();
       },
     });
     const move = (delta) => {
@@ -635,9 +842,32 @@ function renderDictList(files) {
     ui.dictList.appendChild(el('li', { class: toggle.checked ? '' : 'dict-off' }, [
       el('label', { class: 'dict-toggle' }, [toggle, el('span', { class: 'dict-name', text: src })]),
       el('span', { class: 'dict-count', text: `${(counts.get(src) || 0).toLocaleString()} entries` }),
+      el('label', { class: 'dict-names', title: 'Names dictionary (e.g. JMnedict): its words are treated as names, which are never underlined or counted' }, [
+        el('input', {
+          type: 'checkbox',
+          checked: namesFlag.get(src) || false,
+          onchange: async (e) => {
+            await setNamesDictionary(src, e.target.checked);
+            app.toast(e.target.checked ? `「${src}」 is now used for names.` : `「${src}」 is now an ordinary dictionary.`);
+          },
+        }),
+        el('span', { text: 'Names' }),
+      ]),
       el('span', { class: 'dict-order' }, [
         el('button', { type: 'button', class: 'icon-btn dict-move', text: '↑', title: 'Show earlier', disabled: i === 0, onclick: () => move(-1) }),
         el('button', { type: 'button', class: 'icon-btn dict-move', text: '↓', title: 'Show later', disabled: i === sources.length - 1, onclick: () => move(1) }),
+        el('button', {
+          type: 'button',
+          class: 'icon-btn dict-delete',
+          text: '🗑',
+          title: 'Delete this dictionary',
+          'aria-label': `Delete ${src}`,
+          onclick: async () => {
+            if (!confirm(`Delete 「${src}」 from this browser? You can import it again later.`)) return;
+            await deleteDictionary(src);
+            app.toast(`Deleted 「${src}」.`);
+          },
+        }),
       ]),
     ]));
   });
@@ -890,9 +1120,9 @@ async function partEntries(text) {
   return entries;
 }
 
-export async function lookup({ base, surface, reading, following, exact = false, parts: allowParts = !exact }) {
+export async function lookup({ base, surface, reading, following, exact = false, parts: allowParts = !exact, name = false }) {
   const prefs = dictPrefs();
-  const key = [base, surface, reading, following ? following.slice(0, LONGEST_MATCH_CHARS) : '', exact ? 'x' : '', allowParts ? 'p' : '', prefs.order.join(','), [...prefs.disabled].join(',')].join('#');
+  const key = [base, surface, reading, following ? following.slice(0, LONGEST_MATCH_CHARS) : '', exact ? 'x' : '', allowParts ? 'p' : '', name ? 'n' : '', prefs.order.join(','), [...prefs.disabled].join(',')].join('#');
   if (lookupCache.has(key)) return lookupCache.get(key);
   let result = { entries: [], source: '' };
   try {
@@ -900,6 +1130,11 @@ export async function lookup({ base, surface, reading, following, exact = false,
     const local = await localLookup({ base, surface });
     const seen = new Set(longer.map((e) => `${e.source}|${e.term}|${e.reading}`));
     const entries = [...longer, ...local.filter((e) => !seen.has(`${e.source}|${e.term}|${e.reading}`))];
+    // Name entries come last for words and first for names (stable sort).
+    if (nameSources.size) {
+      const rank = (e) => (nameSources.has(e.source) ? 1 : 0) ^ (name ? 1 : 0);
+      entries.sort((x, y) => rank(x) - rank(y));
+    }
     if (entries.length) result = { entries, source: 'Local dictionary' };
   } catch (err) {
     console.warn('Local lookup failed', err);
@@ -1358,6 +1593,42 @@ async function markForms(q, entry, forms) {
   return forms;
 }
 
+const NAME_TEXT = /^[\p{Script=Han}々〆ヶァ-ヺー・]{1,12}$/u;
+
+/** "Not a name" on a name; "This is a name" on an underlined kanji/katakana word or a selection. */
+function renderNameButton(q) {
+  const a = popupState.anchor;
+  const onToken = a && a.isConnected && !q.selection;
+  if (onToken && a.classList.contains('tok-name')) {
+    const text = a.dataset.surface || a.textContent;
+    return el('button', {
+      type: 'button',
+      class: 'btn btn-ghost dp-phrase-btn dp-not-name',
+      text: 'Not a name',
+      title: 'Stop treating this as a name (undo in Settings → Dictionary → Your names)',
+      onclick: () => {
+        setIsName(text, false);
+        app.toast(`「${text}」 is no longer treated as a name.`);
+        hidePopup();
+      },
+    });
+  }
+  const text = q.selection ? (q.surface || q.base || '') : (onToken ? (a.dataset.surface || a.textContent) : '');
+  if (!NAME_TEXT.test(text)) return null;
+  if (onToken && !a.classList.contains('tok-unknown')) return null;
+  return el('button', {
+    type: 'button',
+    class: 'btn btn-ghost dp-phrase-btn dp-is-name',
+    text: 'This is a name',
+    title: 'Treat this as a name: never underlined or counted (undo in Settings → Dictionary → Your names)',
+    onclick: () => {
+      setIsName(text, true);
+      app.toast(`「${text}」 is now treated as a name.`, 'success');
+      hidePopup();
+    },
+  });
+}
+
 /** "Mark known" for underlined words, "Make unknown" for everything else. */
 function renderMarkKnownButton(q, entry) {
   const forms = knownForms(q, entry);
@@ -1537,6 +1808,7 @@ function renderPopup() {
     el('div', { class: 'dp-source' }, [
       entry && entry.custom ? 'My phrases' : ((entry && entry.source) || popupState.source || ''),
       known ? el('span', { class: 'tag good dp-known', text: 'known' }) : null,
+      entry && nameSources.has(entry.source) ? el('span', { class: 'tag dp-name-tag', text: 'name' }) : null,
     ]),
   ]);
   p.appendChild(el('div', { class: 'dp-head' }, [
@@ -1663,7 +1935,7 @@ function renderPopup() {
   p.appendChild(el('div', { class: 'dp-actions' }, [sendBtn, csvBtn]));
   const tierNote = q.sentence && !popupState.loading ? capTierNote(cap) : null;
   if (tierNote) p.appendChild(tierNote);
-  const extraBtns = popupState.loading ? [] : [renderMarkKnownButton(q, entry), ...renderPhraseButtons(q)].filter(Boolean);
+  const extraBtns = popupState.loading ? [] : [renderNameButton(q), renderMarkKnownButton(q, entry), ...renderPhraseButtons(q)].filter(Boolean);
   if (extraBtns.length) p.appendChild(el('div', { class: 'dp-extra' }, extraBtns));
   if (senses) senses.sync();
   positionPopup();
@@ -1786,6 +2058,7 @@ function tokenQuery(tok) {
     // Phrase tokens are already whole phrases, so they skip it.
     following: tok.classList.contains('tok-phrase') || offset < 0 ? '' : sentence.slice(offset),
     phrase: tok.classList.contains('tok-phrase'),
+    name: tok.classList.contains('tok-name'),
   };
 }
 
@@ -1957,6 +2230,8 @@ export function initDictionary(appCtx) {
     dictStatus: $('dict-status'),
     dictProgress: $('dict-progress'),
     dictList: $('dict-list'),
+    nameList: $('name-list'),
+    nameCount: $('name-count'),
     clear: $('dict-clear'),
     online: $('set-online-fallback'),
     proxy: $('set-cors-proxy'),
@@ -2025,6 +2300,15 @@ export function initDictionary(appCtx) {
   window.addEventListener('scroll', positionPopup, { passive: true, capture: true });
   app.on('cap-changed', () => { if (isPopupOpen() && !popupState.loading) renderPopup(); });
 
-  refreshDictStatus();
-  refreshPhrases();
+  window.addEventListener('storage', (e) => {
+    if (e.key === NAMES_KEY || e.key === NOT_NAMES_KEY) {
+      applyNameOverrides();
+      app.emit('known-changed');
+    }
+  });
+  applyNameOverrides();
+  migrateNames().finally(() => {
+    refreshDictStatus();
+    refreshPhrases();
+  });
 }
