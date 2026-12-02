@@ -1216,13 +1216,20 @@ export function buildDefinitionHtml(entry, selection) {
 }
 
 /** HTML for the sentence field with the target surface bolded. */
-export function buildSentenceHtml(sentence, surface) {
-  const esc = escapeHtml(sentence || '');
-  const target = escapeHtml(surface || '');
-  if (!target) return esc;
-  const idx = esc.indexOf(target);
-  if (idx < 0) return esc;
-  return `${esc.slice(0, idx)}<b>${target}</b>${esc.slice(idx + target.length)}`;
+export function buildSentenceHtml(sentence, surface, at = -1) {
+  const text = String(sentence || '');
+  const target = String(surface || '');
+  if (!target) return escapeHtml(text);
+  // Bold the occurrence that was clicked (the same word can appear twice).
+  const idx = at >= 0 && text.slice(at, at + target.length) === target ? at : text.indexOf(target);
+  if (idx < 0) return escapeHtml(text);
+  return `${escapeHtml(text.slice(0, idx))}<b>${escapeHtml(target)}</b>${escapeHtml(text.slice(idx + target.length))}`;
+}
+
+/** The mined sentence as HTML with the word bolded where it was clicked. */
+function sentenceHtml() {
+  const q = popupState.query;
+  return buildSentenceHtml(currentSentence(), highlightText(), q && Number.isFinite(q.offset) ? q.offset : -1);
 }
 
 /** Text to bold in the sentence: the whole matched phrase for longest-match entries. */
@@ -1384,7 +1391,7 @@ function currentPayload() {
       base: entry.term,
       reading: (entry.reading || entry.fallbackReading || '').trim(),
       definition: customDefinitionHtml(entry.definition || ''),
-      sentence: buildSentenceHtml(currentSentence(), highlightText()),
+      sentence: sentenceHtml(),
     };
   }
   const word = entry ? entry.term : (q.base || q.surface);
@@ -1393,7 +1400,7 @@ function currentPayload() {
     base: entry && (entry.matched || entry.partOf) ? entry.term : q.base,
     reading: entry ? entry.reading : (q.reading || ''),
     definition: buildDefinitionHtml(entry, popupState.selected),
-    sentence: buildSentenceHtml(currentSentence(), highlightText()),
+    sentence: sentenceHtml(),
   };
 }
 
@@ -1402,8 +1409,8 @@ function currentPayload() {
 function sentenceIs2T(q, anchor) {
   if (!q || !q.sentence) return false;
   if (anchor && anchor.isConnected) {
-    if (anchor.classList.contains('sent-2t') || anchor.closest('.sent-2t')) return true;
-    if (anchor.classList.contains('sent-1t') || anchor.closest('.sent-1t')) return false;
+    // 1T/2T is per clause: only the clause the word is in counts.
+    if (anchor.closest('[data-sentence], .textLayer, .epub-chapter')) return !!anchor.closest('.sent-2t');
   }
   for (const n of document.querySelectorAll('.sent-2t[data-sentence]')) if (n.dataset.sentence === q.sentence) return true;
   return false;
@@ -1413,7 +1420,7 @@ function sentenceIs2T(q, anchor) {
 function capTierNote(cap) {
   if (!capLimits().twoT) return null;
   const text = cap.tier === '2T'
-    ? (cap.pairStart ? 'Counts as 2T once you also mine the other word (1T limit is full).' : 'Counts as 2T: this sentence already has a card today.')
+    ? (cap.pairStart ? 'Counts as 2T once you also mine the other word (1T limit is full).' : 'Counts as 2T: this clause of the sentence already has a card today.')
     : 'Counts as 1T.';
   return el('p', { class: `dp-tier muted small tier-${cap.tier.toLowerCase()}`, text });
 }
@@ -1424,7 +1431,8 @@ function currentSentence() {
 
 function fillSentence(box, sentence, surface) {
   box.textContent = '';
-  const idx = surface ? sentence.indexOf(surface) : -1;
+  const at = popupState.query && Number.isFinite(popupState.query.offset) ? popupState.query.offset : -1;
+  const idx = !surface ? -1 : (at >= 0 && sentence.slice(at, at + surface.length) === surface ? at : sentence.indexOf(surface));
   if (idx < 0) { box.textContent = sentence; return; }
   box.append(sentence.slice(0, idx), el('b', { text: surface }), sentence.slice(idx + surface.length));
 }
@@ -1876,7 +1884,7 @@ function renderPopup() {
 
   if (q.sentence) p.appendChild(renderSentence(highlightText()));
 
-  const cap = capStatus(currentSentence(), sentenceIs2T(q, popupState.anchor));
+  const cap = capStatus(sentenceHtml(), sentenceIs2T(q, popupState.anchor), highlightText());
   const reached = cap.reached;
   const sendBtn = el('button', {
     type: 'button',
@@ -2057,6 +2065,7 @@ function tokenQuery(tok) {
     // Text from this word to the end of the sentence, for longest-match lookups.
     // Phrase tokens are already whole phrases, so they skip it.
     following: tok.classList.contains('tok-phrase') || offset < 0 ? '' : sentence.slice(offset),
+    offset,
     phrase: tok.classList.contains('tok-phrase'),
     name: tok.classList.contains('tok-name'),
   };

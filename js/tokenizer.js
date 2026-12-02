@@ -768,23 +768,115 @@ function analyzeSpan(span, knownSet, exclude, noPhrases = false) {
     });
     i = last + 1;
   }
-  // 1T/2T need context: a "sentence" that is only the unknown word(s), like
-  // 「女々しい」, says nothing the card's word doesn't, so it isn't highlighted.
-  const hasContext = tokens.some((tk) => (tk.isContent || tk.isProper) && !tk.isUnknown);
-  const is1T = hasContext && unknownLemmas.size === 1;
-  const is2T = hasContext && unknownLemmas.size === 2;
-  if (is1T) for (const tk of tokens) if (tk.isUnknown) tk.isTarget = true;
-  if (is2T) for (const tk of tokens) if (tk.isUnknown) tk.isTarget2 = true;
+  const clauses = splitClauses(span, tokens);
   return {
     text: span.text,
     start: span.start,
     end: span.end,
     tokens,
+    clauses,
     unknownLemmas: [...unknownLemmas],
     unknownCount: unknownLemmas.size,
-    is1T,
-    is2T,
+    is1T: clauses.some((c) => c.is1T),
+    is2T: clauses.some((c) => c.is2T),
   };
+}
+
+/* ------------------------------------------------------------------------ */
+/* Clauses                                                                   */
+/* ------------------------------------------------------------------------ */
+
+// 1T/2T is judged per clause (split at commas and similar), so one unknown
+// word in a long sentence still makes its clause 1T. Cards keep the whole sentence.
+const CLAUSE_DELIM_RE = /^[、，,､；;：:]+$/;
+// Characters that don't count toward a clause's length.
+const CLAUSE_NOISE_RE = /[\s、，,､；;：:。．.！？!?…‥・「」『』（）()［］[\]〈〉《》【】〔〕“”"'‘’〜～ー―─]/gu;
+const MIN_CLAUSE_CHARS = 6;
+
+/**
+ * Split an analyzed sentence into clauses and mark 1T/2T per clause.
+ * Clauses shorter than MIN_CLAUSE_CHARS (しかし、 / ふと、 / その時、) join the
+ * next clause; a short last clause joins the previous one.
+ */
+/**
+ * Clause ranges of `text` (offsets relative to it) from the given split points:
+ * pieces shorter than MIN_CLAUSE_CHARS join the next piece, a short last piece
+ * joins the previous one.
+ */
+function mergeClauses(text, cuts) {
+  const bounds = [0, ...cuts, text.length];
+  const raw = [];
+  for (let i = 0; i + 1 < bounds.length; i++) {
+    const start = bounds[i];
+    const end = bounds[i + 1];
+    if (end > start && text.slice(start, end).trim()) raw.push({ start, end });
+  }
+  if (!raw.length) raw.push({ start: 0, end: text.length });
+  const size = (c) => text.slice(c.start, c.end).replace(CLAUSE_NOISE_RE, '').length;
+  const merged = [];
+  let pending = null;
+  for (const c of raw) {
+    pending = pending ? { start: pending.start, end: c.end } : { ...c };
+    if (size(pending) >= MIN_CLAUSE_CHARS) { merged.push(pending); pending = null; }
+  }
+  if (pending) {
+    if (merged.length) merged[merged.length - 1].end = pending.end;
+    else merged.push(pending);
+  }
+  merged[0].start = 0;
+  merged[merged.length - 1].end = text.length;
+  return merged;
+}
+
+const CLAUSE_DELIM_CHARS_RE = /[、，,､；;：:]+/g;
+
+/**
+ * Clause ranges of plain text, without the tokenizer (used to count today's
+ * cards per clause). Same rules as the highlighting.
+ * @returns {Array<{start:number,end:number}>}
+ */
+export function clauseSpans(text) {
+  const t = String(text || '');
+  const cuts = [];
+  for (const m of t.matchAll(CLAUSE_DELIM_CHARS_RE)) cuts.push(m.index + m[0].length);
+  return mergeClauses(t, cuts.filter((c) => c < t.length));
+}
+
+function splitClauses(span, tokens) {
+  const cuts = [];
+  for (const tk of tokens) if (CLAUSE_DELIM_RE.test(tk.surface)) cuts.push(tk.end - span.start);
+  const merged = mergeClauses(span.text, cuts).map((c) => ({ start: c.start + span.start, end: c.end + span.start }));
+
+  const clauses = merged.map((c) => ({ start: c.start, end: c.end, tokens: [] }));
+  let ci = 0;
+  for (const tk of tokens) {
+    while (ci + 1 < clauses.length && tk.start >= clauses[ci + 1].start) ci++;
+    tk.clause = ci;
+    clauses[ci].tokens.push(tk);
+  }
+  for (const c of clauses) {
+    const unknown = new Set(c.tokens.filter((tk) => tk.isUnknown).map((tk) => tk.base));
+    // 1T/2T need context: a clause that is only the unknown word(s), like
+    // 「女々しい」, says nothing the card's word doesn't, so it isn't highlighted.
+    const hasContext = c.tokens.some((tk) => (tk.isContent || tk.isProper) && !tk.isUnknown);
+    c.unknownLemmas = [...unknown];
+    c.is1T = hasContext && unknown.size === 1;
+    c.is2T = hasContext && unknown.size === 2;
+    for (const tk of c.tokens) {
+      if (!tk.isUnknown) continue;
+      if (c.is1T) tk.isTarget = true;
+      if (c.is2T) tk.isTarget2 = true;
+    }
+    delete c.tokens;
+  }
+  return clauses;
+}
+
+/** The clause of an analyzed sentence that contains a page/text offset. */
+export function clauseAt(s, offset) {
+  const list = s.clauses || [];
+  for (let i = list.length - 1; i >= 0; i--) if (offset >= list[i].start) return list[i];
+  return list[0] || s;
 }
 
 /**
@@ -838,8 +930,9 @@ export function createTokenElement(tok, text, sentence, markSentence = false) {
     span.dataset.sentence = sentence.text;
   }
   if (markSentence) {
-    if (sentence.is1T) span.classList.add('sent-1t');
-    else if (sentence.is2T) span.classList.add('sent-2t');
+    const c = (sentence.clauses && sentence.clauses[tok.clause]) || sentence;
+    if (c.is1T) span.classList.add('sent-1t');
+    else if (c.is2T) span.classList.add('sent-2t');
   }
   return span;
 }
@@ -850,10 +943,43 @@ export function sentenceClass(s) {
 }
 
 /**
+ * The span for one analyzed sentence. With several clauses, each clause gets
+ * its own span, and only 1T/2T clauses are highlighted.
+ * @param {object} s analyzed sentence (offsets into `text`)
+ * @param {string} text
+ */
+export function renderSentenceSpan(s, text) {
+  const clauses = s.clauses && s.clauses.length ? s.clauses : [s];
+  const sEl = document.createElement('span');
+  sEl.className = `sentence${clauses.length === 1 ? sentenceClass(clauses[0]) : ''}`;
+  sEl.dataset.sentence = s.text;
+  sEl.dataset.unknown = String(s.unknownCount);
+  for (const c of clauses) {
+    let box = sEl;
+    if (clauses.length > 1) {
+      box = document.createElement('span');
+      box.className = `clause${sentenceClass(c)}`;
+      box.dataset.sentence = s.text;
+      sEl.appendChild(box);
+    }
+    let inner = c.start;
+    for (const tok of s.tokens) {
+      if (tok.start < c.start || tok.start >= c.end) continue;
+      if (tok.start > inner) box.appendChild(document.createTextNode(text.slice(inner, tok.start)));
+      if (tok.clickable) box.appendChild(createTokenElement(tok, tok.surface, s));
+      else box.appendChild(document.createTextNode(tok.surface));
+      inner = tok.end;
+    }
+    if (c.end > inner) box.appendChild(document.createTextNode(text.slice(inner, c.end)));
+  }
+  return sEl;
+}
+
+/**
  * Render text into a DocumentFragment with sentence and token spans.
- * Unknown content words get .tok-unknown, sentences with exactly one unknown
- * word get .sent-1t and that word gets .tok-target (two unknown words:
- * .sent-2t and .tok-target2).
+ * Unknown content words get .tok-unknown. 1T/2T is judged per clause: a clause
+ * with exactly one unknown word gets .sent-1t and that word .tok-target (two
+ * unknown words: .sent-2t and .tok-target2).
  * @param {string} text
  * @param {Set<string>} knownSet
  * @param {{breakOnNewline?:boolean, exclude?:Set<string>|null}} [opts]
@@ -865,19 +991,7 @@ export function renderAnnotated(text, knownSet, opts = {}) {
   let cursor = 0;
   for (const s of sentences) {
     if (s.start > cursor) frag.appendChild(document.createTextNode(text.slice(cursor, s.start)));
-    const sEl = document.createElement('span');
-    sEl.className = `sentence${sentenceClass(s)}`;
-    sEl.dataset.sentence = s.text;
-    sEl.dataset.unknown = String(s.unknownCount);
-    let inner = s.start;
-    for (const tok of s.tokens) {
-      if (tok.start > inner) sEl.appendChild(document.createTextNode(text.slice(inner, tok.start)));
-      if (tok.clickable) sEl.appendChild(createTokenElement(tok, tok.surface, s));
-      else sEl.appendChild(document.createTextNode(tok.surface));
-      inner = tok.end;
-    }
-    if (s.end > inner) sEl.appendChild(document.createTextNode(text.slice(inner, s.end)));
-    frag.appendChild(sEl);
+    frag.appendChild(renderSentenceSpan(s, text));
     cursor = s.end;
   }
   if (cursor < text.length) frag.appendChild(document.createTextNode(text.slice(cursor)));

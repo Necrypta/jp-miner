@@ -4,7 +4,7 @@ A no-build, static web app for mining Japanese words and sentences from visual n
 
 - **VN Reader**: texthooker log fed by Textractor (clipboard polling or WebSocket), manual paste, a regex cleaner, and sample lines for testing.
 - **E-books**: opens local PDFs and EPUBs. PDFs render with PDF.js and a tokenized, clickable text layer; a *Text view* option shows the page as reflowed text, which is easier to use on small tablets. EPUBs show one section at a time with the book's furigana kept. Vertical (tategaki) books work in both formats: tapping, Shift+hover and drag-selection follow the columns.
-- **Unknown words and 1T sentences**: kuromoji.js tokenizes and lemmatizes each line on the client. Nouns, verbs, adjectives and adverbs are checked against your known words; particles, punctuation and proper nouns (`固有名詞`: names and places) are skipped. Unknown words are underlined. A sentence with exactly one unknown word (**1T**) is highlighted blue and that word is emphasized; a sentence with two unknown words (**2T**) is highlighted green, with both words underlined in green. A sentence needs at least one known word besides its unknown ones to count, so a line that is only the word itself (e.g. 「女々しい」) gets no highlight. In vertical text the underline is drawn on the left, so furigana on the right stays readable.
+- **Unknown words and 1T sentences**: kuromoji.js tokenizes and lemmatizes each line on the client. Nouns, verbs, adjectives and adverbs are checked against your known words; particles, punctuation and proper nouns (`固有名詞`: names and places) are skipped. Unknown words are underlined. 1T and 2T are judged **per clause**: the sentence is split at commas (、，,；：). A clause with exactly one unknown word (**1T**) is highlighted blue and that word is emphasized; a clause with two unknown words (**2T**) is highlighted green, with both words underlined in green. Cards still get the **whole sentence**. A clause needs at least one known word besides its unknown ones to count, so a line that is only the word itself (e.g. 「女々しい」) gets no highlight. In vertical text the underline is drawn on the left, so furigana on the right stays readable. See [§5](#5-how-words-are-recognised) for the colours and the clause rules.
 - **Dictionary popup**: tap or click a word. On desktop you can also hover a word and press Shift, or hold Shift and move across words. Lookups use an offline IndexedDB dictionary first and fall back to Jisho online. Tick any number of definitions to put on the card.
 - **Phrases**: expressions, idioms and proverbs from your dictionary (e.g. 過ぎたるは猶及ばざるが如し) are treated as one word. Clicking a word also offers the longest dictionary entry starting there. Select any text to look it up, and use **Save as phrase** to make it one unit from then on.
 - **Mining**: *Send to Anki* goes through AnkiConnect with a duplicate check and fills your field mapping. *Queue CSV* adds the card to an offline queue that you download as a UTF-8 CSV for AnkiDroid or AnkiMobile.
@@ -80,7 +80,7 @@ The first visit downloads the kuromoji dictionary (about 17 MB, from jsDelivr) i
    - **Daily mining cap**: 20 by default.
    - **2T limit**: how many of those cards may come from 2T sentences, in cards (6 by default, i.e. 3 sentences). It is always even. The 1T limit is the rest of the cap (14 by default).
 
-How cards are counted: a card whose sentence has no other card today counts as **1T**. When a second card is mined from the same sentence, both count as **2T**. So mining just one word of a green 2T sentence (treating it as 1T) never uses up the 2T limit. Under the buttons the popup says how the card will count, and the Send button shows "1T limit reached" or "2T limit reached" when that limit is full (you can still send). If the 1T limit is full but the 2T limit still has room for a pair, the first word of a 2T sentence can still be mined as the start of a pair. Counting reads today's notes' Context Sentence Field, so map it in Settings for the split to work.
+How cards are counted: a card whose sentence clause has no other card today counts as **1T**. When a second card is mined from the same clause, both count as **2T**. Cards from different clauses of one sentence (e.g. two 1T clauses) each count as 1T, even though both carry the whole sentence. The clause is found from the bolded word in the card's sentence (the occurrence you clicked), so this also works for cards added earlier today. So mining just one word of a green 2T sentence (treating it as 1T) never uses up the 2T limit. Under the buttons the popup says how the card will count, and the Send button shows "1T limit reached" or "2T limit reached" when that limit is full (you can still send). If the 1T limit is full but the 2T limit still has room for a pair, the first word of a 2T sentence can still be mined as the start of a pair. Counting reads today's notes' Context Sentence Field, so map it in Settings for the split to work. If you edit a card's sentence so the word is no longer bolded, the card is counted against the whole sentence.
 
 Known words sync from Anki each time the app loads and are cached in `localStorage`, so the reader also works offline. Words you mine or queue are added to the known set straight away, so the 1T highlighting updates as you go.
 
@@ -194,6 +194,22 @@ With no local match, the app queries `https://jisho.org/api/v1/search/words`. Ji
 ## 5. How words are recognised
 
 - kuromoji (IPADIC) splits the text into words. Nouns, verbs, adjectives and adverbs count as words to learn.
+- **What the marks mean:**
+
+  | Mark | Meaning |
+  | --- | --- |
+  | Dotted orange underline | Unknown word |
+  | Solid pink underline on a light background | The one unknown word of a 1T clause |
+  | Solid green underline | One of the two unknown words of a 2T clause |
+  | Blue background with a blue bar on the left | 1T clause |
+  | Green background with a green bar on the left | 2T clause |
+  | Thin blue line under the word (blue underline when unknown) | A **phrase**: a dictionary expression, idiom, proverb or yojijukugo, or a phrase you saved, merged into one unit (see [§6](#6-phrases-and-definitions)) |
+  | No underline | Known words, grammar, particles and names |
+
+- **Clauses:** 1T/2T is decided per clause, so one unknown word in a long sentence still highlights its clause. Commas, semicolons and colons (、，,；;：:) split clauses. Quotes, brackets and punctuation don't count toward a clause's length.
+  - **Tiny fragments are merged:** a clause shorter than 6 characters (しかし、 / ふと、 / その時、) joins the clause after it, so a lone conjunction or interjection never becomes its own 1T. A short fragment at the end of the sentence (…見た、たぶん。) joins the clause before it. Several fragments in a row keep joining until the result is long enough.
+  - **Cards keep the whole sentence:** mining from a clause sends the full sentence to Anki, with the word bolded.
+  - **Counting:** the daily limits count per clause too. Two cards from two different 1T clauses of one sentence each count as **1T**; only two cards from the **same** clause make a 2T pair.
 - **Not counted:** particles, grammar words (する, ある, いる, ない…), numbers, symbols, and names of people, places and organisations. Kana-only pronouns (これ, それ, なん…) are skipped; pronouns written with kanji (俺, 彼女, 貴方) count. Suffixes and dependent nouns count when written in kanji (歳 in 一七歳, 頃, 様, 事) but not in kana (さん, こと, の). Use **Make unknown** in the popup to count anything that isn't underlined.
 - **Whole conjugated forms:** a verb or adjective is underlined together with its conjugation (悩み抜いて, 見上げた, 食べさせられた, 読んでいる), like Yomitan, and is looked up by its dictionary form. Selecting exactly that word is the same as clicking it.
 - **Compounds missing from your dictionaries:** if a word such as 悩み抜く has no entry, the popup offers the dictionary words it's made of (悩み, 抜く) and says so. The popup opens on *My definition* for the whole word, with a definition built from its parts and **Save as phrase** to keep your own reading and definition. *Mark known* and *Make unknown* still apply to the whole word. A selection's *Built from* list splits such compounds the same way.
@@ -204,7 +220,7 @@ With no local match, the app queries `https://jisho.org/api/v1/search/words`. Ji
 
 ## 6. Phrases and definitions
 
-- **Dictionary phrases**: when you import a dictionary, entries tagged as expressions, idioms, proverbs or yojijukugo (`exp`, `id`, `proverb`, `yoji`) become phrases. Wherever such a phrase appears, its words are merged into one unit. The unit is underlined as one word, counted as one unknown for 1T, and looked up and mined whole. Conjugated endings still match (e.g. 如し in its dictionary form).
+- **Dictionary phrases**: when you import a dictionary, entries tagged as expressions, idioms, proverbs or yojijukugo (`exp`, `id`, `proverb`, `yoji`) become phrases. Wherever such a phrase appears, its words are merged into one unit, marked with a thin blue line under it. The unit is underlined as one word (in blue when unknown), counted as one unknown for 1T, and looked up and mined whole. Conjugated endings still match (e.g. 如し in its dictionary form).
 - **Longest match**: clicking or hovering a word also searches your local dictionary for the longest entry starting at that word, like Nazeka does. Such entries come first in the popup's entry buttons (dashed border), and the whole match is bolded in the mined sentence.
 - **Your own phrases**: select text in the VN log, a PDF or the triage view (drag with the mouse, or long-press and drag the handles on a tablet). The popup looks up exactly that text and offers **Save as phrase**. Saved phrases are stored in this browser and merged like dictionary phrases. Click one later to get **Remove phrase**.
 - **Definitions for your own phrases**: a phrase made of several words usually has no dictionary entry, so the popup shows **My definition** instead:
@@ -267,7 +283,7 @@ Open a local `.epub` (DRM-free). The book is unzipped in the browser and shown o
 ## 9. Triage & Backlog
 
 - **Post-Session Cleanup**: fetches today's notes (`added:1`) in the target deck. You can edit the definition or sentence field (`updateNoteFields`) or delete a note (`deleteNotes`). If a save fails, close that note in Anki's Browse window and try again.
-- **Smart 1T Backlog Unsuspender**: loads the deck's suspended cards (`is:suspended`), tokenizes their sentence field against your current known words, and lists the ones whose sentence is now 1T. Cards whose only unknown word is their own target come first. **Unsuspend** (`unsuspend`) moves them into reviews.
+- **Smart 1T Backlog Unsuspender**: loads the deck's suspended cards (`is:suspended`), tokenizes their sentence field against your current known words, and lists the ones whose sentence now has a 1T clause. Cards whose own target is the only unknown word of a 1T clause come first. **Unsuspend** (`unsuspend`) moves them into reviews.
 - **CSV Queue**: review and remove queued cards, then **Download UTF-8 CSV**. The file starts with Anki import headers (`#separator:Comma`, `#html:true`, `#columns:…`). Anki 2.1.55+ and AnkiDroid 2.16+ map the columns automatically: Word, Reading, Definition, Sentence, Date.
 
 ---

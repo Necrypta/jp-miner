@@ -326,14 +326,16 @@ input[type="file"] { max-width: 100%; color: var(--text-muted); }
    Token / sentence highlighting (shared by VN, PDF, Triage)
    ------------------------------------------------------------------------- */
 .sentence { border-radius: 4px; transition: background-color 0.15s; }
-.sentence.sent-1t {
+.sentence.sent-1t,
+.clause.sent-1t {
   background: var(--sent-1t-bg);
   box-shadow: inset 3px 0 0 var(--sent-1t-edge);
   padding-left: 4px;
   -webkit-box-decoration-break: clone;
   box-decoration-break: clone;
 }
-.sentence.sent-2t {
+.sentence.sent-2t,
+.clause.sent-2t {
   background: var(--sent-2t-bg);
   box-shadow: inset 3px 0 0 var(--sent-2t-edge);
   padding-left: 4px;

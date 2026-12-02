@@ -3,7 +3,7 @@
 // 1T/2T highlighting and full-sentence extraction across text items. EPUBs are
 // handled by epub-reader.js; this module owns the shared toolbar.
 
-import { loadTokenizer, isTokenizerReady, analyzeText, createTokenElement, renderAnnotated, prepareTexts } from './tokenizer.js';
+import { loadTokenizer, isTokenizerReady, analyzeText, createTokenElement, renderAnnotated, prepareTexts, clauseAt } from './tokenizer.js';
 import { attachLookup, hidePopup, isPopupOpen } from './dictionary.js';
 import { applyActualText, cleanTextItems } from './pdf-text.js';
 import { initEpubReader, openEpub, closeEpub, isEpubOpen, goSection, epubInfo, relayoutEpub, reannotateEpub, nextPage, prevPage } from './epub-reader.js';
@@ -102,9 +102,9 @@ export function fillItemSpan(span, str, range, pieces, pieceIdxRef, pageText) {
     const slice = pageText.slice(pos, sliceEnd);
     if (p.tok) {
       span.appendChild(createTokenElement(p.tok, slice, p.sent, true));
-    } else if (p.sent.is1T || p.sent.is2T) {
+    } else if (clauseAt(p.sent, p.start).is1T || clauseAt(p.sent, p.start).is2T) {
       const g = document.createElement('span');
-      g.className = p.sent.is1T ? 'sent-1t' : 'sent-2t';
+      g.className = clauseAt(p.sent, p.start).is1T ? 'sent-1t' : 'sent-2t';
       g.textContent = slice;
       span.appendChild(g);
     } else {

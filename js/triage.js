@@ -2,7 +2,7 @@
 // Triage & Backlog view: post-session cleanup of today's cards, the smart 1T
 // backlog unsuspender, and the offline CSV queue list.
 
-import { loadTokenizer, prepareTexts, analyzeSentence, createTokenElement, normalizeHeadwords, stripHtml } from './tokenizer.js';
+import { loadTokenizer, prepareTexts, analyzeSentence, renderSentenceSpan, normalizeHeadwords, stripHtml } from './tokenizer.js';
 import {
   isConnected, connect, getMapping, getFieldValue, getTodayNotes, updateNoteFields, deleteNotes,
   findSuspendedCards, cardsInfo, unsuspend, forgetKnown,
@@ -137,17 +137,13 @@ async function loadToday() {
 
 function renderAnalyzedSentence(analysis) {
   const box = el('div', { class: 'sentence-preview', lang: 'ja' });
-  const sEl = el('span', { class: analysis.is1T ? 'sentence sent-1t' : 'sentence' });
-  sEl.dataset.sentence = analysis.text;
-  let cursor = 0;
-  for (const tok of analysis.tokens) {
-    if (tok.start > cursor) sEl.appendChild(document.createTextNode(analysis.text.slice(cursor, tok.start)));
-    sEl.appendChild(tok.clickable ? createTokenElement(tok, tok.surface, analysis) : document.createTextNode(tok.surface));
-    cursor = tok.end;
-  }
-  if (cursor < analysis.text.length) sEl.appendChild(document.createTextNode(analysis.text.slice(cursor)));
-  box.appendChild(sEl);
+  box.appendChild(renderSentenceSpan(analysis, analysis.text));
   return box;
+}
+
+/** Whether a clause that is 1T has the card's own word as its only unknown. */
+function targetIs1T(analysis, forms) {
+  return (analysis.clauses || []).some((c) => c.is1T && c.unknownLemmas.some((l) => forms.includes(l)));
 }
 
 function renderBacklogRow(item) {
@@ -170,7 +166,7 @@ function renderBacklogRow(item) {
       }
     },
   });
-  const targetMatches = item.analysis.unknownLemmas.some((l) => item.forms.includes(l));
+  const targetMatches = targetIs1T(item.analysis, item.forms);
   row.append(
     el('div', { class: 'row-head' }, [
       el('div', {}, [
@@ -251,8 +247,8 @@ async function scanBacklog() {
     }
     // Rows whose only unknown is the card's own word first.
     backlogRows.sort((a, b) => {
-      const am = a.analysis.unknownLemmas.some((l) => a.forms.includes(l)) ? 0 : 1;
-      const bm = b.analysis.unknownLemmas.some((l) => b.forms.includes(l)) ? 0 : 1;
+      const am = targetIs1T(a.analysis, a.forms) ? 0 : 1;
+      const bm = targetIs1T(b.analysis, b.forms) ? 0 : 1;
       return am - bm || a.noteId - b.noteId;
     });
     for (const item of backlogRows) ui.backlogList.appendChild(renderBacklogRow(item));
