@@ -8,6 +8,7 @@ import { initAnki } from './anki.js';
 import { initPdfReader } from './pdf-reader.js';
 import { initTriage } from './triage.js';
 import { initBackup } from './backup.js';
+import { initKeys, onShortcut } from './keys.js';
 
 const SETTINGS_KEY = 'jpminer.settings';
 // "Open reader" opens the app as a bare text window (?reader): just the VN log.
@@ -20,6 +21,7 @@ const PERSIST_LINES = 200;
 const DEFAULT_SETTINGS = {
   mode: 'vn',
   fontSize: 24,
+  highlightStrength: 1,
   lineHeight: 1.8,
   shiftHover: true,
   theme: 'system',
@@ -158,6 +160,10 @@ function applyDisplaySettings() {
   const lh = document.getElementById('out-line-height');
   if (fs) fs.textContent = `${app.settings.fontSize}px`;
   if (lh) lh.textContent = Number(app.settings.lineHeight).toFixed(1);
+  const hl = Math.max(0.5, Math.min(4, Number(s.highlightStrength) || 1));
+  root.style.setProperty('--hl', String(hl));
+  const hlOut = document.getElementById('out-hl');
+  if (hlOut) hlOut.textContent = `${Math.round(hl * 100)}%`;
   app.emit('display-changed');
 }
 
@@ -177,6 +183,7 @@ function initSettingsDrawer() {
   close.addEventListener('click', () => setOpen(false));
   backdrop.addEventListener('click', () => setOpen(false));
   document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && drawer.classList.contains('open')) setOpen(false); });
+  onShortcut('settings', () => { setOpen(!drawer.classList.contains('open')); return true; });
 
   const s = app.settings;
   const bindRange = (id, key, parse) => {
@@ -190,6 +197,7 @@ function initSettingsDrawer() {
   };
   bindRange('set-font-size', 'fontSize', (v) => parseInt(v, 10));
   bindRange('set-line-height', 'lineHeight', (v) => Math.round(parseFloat(v) * 10) / 10);
+  bindRange('set-hl', 'highlightStrength', (v) => parseFloat(v));
 
   const bindSelect = (id, key) => {
     const input = document.getElementById(id);
@@ -269,6 +277,11 @@ function initModeSwitcher() {
     btn.addEventListener('click', () => setMode(btn.dataset.mode));
   }
   setMode(app.settings.mode);
+  if (!READER_WINDOW) {
+    onShortcut('tabVn', () => { setMode('vn'); return true; });
+    onShortcut('tabPdf', () => { setMode('pdf'); return true; });
+    onShortcut('tabTriage', () => { setMode('triage'); return true; });
+  }
 }
 
 /* ------------------------------------------------------------------------ */
@@ -737,7 +750,7 @@ function followDisplaySettings() {
     if (e.key !== SETTINGS_KEY || !e.newValue) return;
     try {
       const next = JSON.parse(e.newValue) || {};
-      for (const k of ['fontSize', 'lineHeight', 'theme', 'jpFont', 'jpFontCustom', 'shiftHover']) if (k in next) app.settings[k] = next[k];
+      for (const k of ['fontSize', 'lineHeight', 'highlightStrength', 'theme', 'jpFont', 'jpFontCustom', 'shiftHover', 'keybinds']) if (k in next) app.settings[k] = next[k];
       applyDisplaySettings();
     } catch { /* ignore */ }
   });
@@ -746,6 +759,7 @@ function followDisplaySettings() {
 function boot() {
   if (READER_WINDOW) document.documentElement.classList.add('reader-window');
   followDisplaySettings();
+  initKeys(app);
   initSettingsDrawer();
   initModeSwitcher();
   initVnReader();

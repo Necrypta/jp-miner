@@ -6,6 +6,7 @@ import { katakanaToHiragana, hiraganaToKatakana, setPhrases, setDictionaryTerms,
 import { deinflect, termsToTry, posAllowsType } from './deinflect.js';
 import { addMinedNote, queueCsv, capStatus, capLimits, addLocalKnown, markUnknown } from './anki.js';
 import { listZipEntries, readZipEntryText } from './zip.js';
+import { onShortcut, shortcutHint } from './keys.js';
 
 const DB_NAME = 'jpminer-dict';
 const DB_VERSION = 1;
@@ -1447,7 +1448,7 @@ function renderSentence(surface) {
   fillSentence(view, currentSentence(), surface);
   const edited = popupState.sentence != null && popupState.sentence !== popupState.query.sentence;
   const editor = el('textarea', { class: 'dp-sentence-edit', lang: 'ja', rows: 3, hidden: true, 'aria-label': 'Context sentence' });
-  const editBtn = el('button', { type: 'button', class: 'dp-sentence-btn', text: edited ? '✎ Edited' : '✎ Edit', title: 'Edit the context sentence for this card' });
+  const editBtn = el('button', { type: 'button', class: 'dp-sentence-btn dp-edit-btn', text: edited ? '✎ Edited' : '✎ Edit', title: `Edit the context sentence for this card${shortcutHint('edit')}` });
   const doneBtn = el('button', { type: 'button', class: 'dp-sentence-btn', text: 'Done', hidden: true });
   const resetBtn = el('button', { type: 'button', class: 'dp-sentence-btn', text: 'Reset', hidden: !edited, title: 'Back to the original sentence' });
   const missing = el('span', { class: 'dp-sentence-warn', text: `「${surface}」 isn't in the sentence, so nothing will be bolded.`, hidden: true });
@@ -1890,7 +1891,7 @@ function renderPopup() {
     type: 'button',
     class: reached ? 'btn muted-cap' : 'btn btn-primary',
     text: reached ? `${cap.tier} limit reached · Send anyway` : 'Send to Anki',
-    title: reached ? `Today's ${cap.tier} limit is reached` : `Add a note via AnkiConnect (counts as ${cap.tier})`,
+    title: (reached ? `Today's ${cap.tier} limit is reached` : `Add a note via AnkiConnect (counts as ${cap.tier})`) + shortcutHint('send'),
     disabled: popupState.loading,
     onclick: async (ev) => {
       const btn = ev.currentTarget;
@@ -1911,7 +1912,7 @@ function renderPopup() {
     type: 'button',
     class: 'btn',
     text: 'Queue CSV',
-    title: 'Add to the offline CSV queue (Triage view → Download)',
+    title: `Add to the offline CSV queue (Triage view → Download)${shortcutHint('queue')}`,
     disabled: popupState.loading,
     onclick: () => {
       const payload = currentPayload();
@@ -2186,6 +2187,46 @@ function isEditable(node) {
   return node.isContentEditable || ['INPUT', 'TEXTAREA', 'SELECT'].includes(node.tagName);
 }
 
+/* ---- Keyboard shortcuts for the popup (Settings → Keyboard shortcuts) ---- */
+
+function popupButton(selector) {
+  if (!isPopupOpen() || popupState.loading) return null;
+  const b = ui.popup.querySelector(selector);
+  return b && !b.disabled && !b.hidden && !b.closest('[hidden]') ? b : null;
+}
+
+function clickPopup(selector) {
+  const b = popupButton(selector);
+  if (!b) return false;
+  b.click();
+  return true;
+}
+
+function stepEntry(delta) {
+  if (!isPopupOpen()) return false;
+  const btns = [...ui.popup.querySelectorAll('.dp-entries .dp-entry-btn')];
+  if (btns.length < 2) return false;
+  const cur = btns.findIndex((b) => b.getAttribute('aria-pressed') === 'true');
+  btns[(cur + delta + btns.length) % btns.length].click();
+  return true;
+}
+
+function initPopupShortcuts() {
+  onShortcut('send', () => clickPopup('.dp-actions > .btn:nth-child(1)'));
+  onShortcut('queue', () => clickPopup('.dp-actions > .btn:nth-child(2)'));
+  onShortcut('known', () => clickPopup('.dp-mark-known, .dp-mark-unknown'));
+  onShortcut('name', () => clickPopup('.dp-is-name, .dp-not-name'));
+  onShortcut('edit', () => clickPopup('.dp-edit-btn'));
+  onShortcut('allSenses', () => clickPopup('.dp-sense-all input'));
+  onShortcut('nextEntry', () => stepEntry(1));
+  onShortcut('prevEntry', () => stepEntry(-1));
+  onShortcut('close', () => {
+    if (!isPopupOpen()) return false;
+    hidePopup();
+    return true;
+  });
+}
+
 /** Token under the last known mouse position, if it belongs to a lookup container. */
 function tokenUnderPointer() {
   if (hover.x < 0) return null;
@@ -2309,6 +2350,7 @@ export function initDictionary(appCtx) {
   window.addEventListener('scroll', positionPopup, { passive: true, capture: true });
   app.on('cap-changed', () => { if (isPopupOpen() && !popupState.loading) renderPopup(); });
 
+  initPopupShortcuts();
   window.addEventListener('storage', (e) => {
     if (e.key === NAMES_KEY || e.key === NOT_NAMES_KEY) {
       applyNameOverrides();
