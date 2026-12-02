@@ -1402,8 +1402,8 @@ function currentPayload() {
 function sentenceIs2T(q, anchor) {
   if (!q || !q.sentence) return false;
   if (anchor && anchor.isConnected) {
-    if (anchor.classList.contains('sent-2t') || anchor.closest('.sent-2t')) return true;
-    if (anchor.classList.contains('sent-1t') || anchor.closest('.sent-1t')) return false;
+    // 1T/2T is per clause: only the clause the word is in counts.
+    if (anchor.closest('[data-sentence], .textLayer, .epub-chapter')) return !!anchor.closest('.sent-2t');
   }
   for (const n of document.querySelectorAll('.sent-2t[data-sentence]')) if (n.dataset.sentence === q.sentence) return true;
   return false;
