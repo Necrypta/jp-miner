@@ -189,6 +189,11 @@
         <span class="field-row">Line height <output id="out-line-height">1.8</output></span>
         <input type="range" id="set-line-height" min="1.2" max="3" step="0.1">
       </label>
+      <label class="field">
+        <span class="field-row">Highlight strength <output id="out-hl">100%</output></span>
+        <input type="range" id="set-hl" min="0.5" max="4" step="0.25">
+      </label>
+      <p class="muted small">How strong the 1T/2T backgrounds are. Raise it if they're hard to see, e.g. in dark mode.</p>
       <label class="check">
         <input type="checkbox" id="set-shift-hover">
         <span>Shift lookup (desktop): hover a word and press Shift, or hold Shift while moving</span>
@@ -319,6 +324,15 @@
         <span>Textractor WebSocket URL</span>
         <input type="text" id="set-ws-url" placeholder="ws://localhost:6677" spellcheck="false">
       </label>
+    </details>
+
+    <details class="settings-group">
+      <summary>Keyboard shortcuts</summary>
+      <p class="field-help">Click a key, then press the new one (with Ctrl, Alt, Shift or ⌘ if you like). Esc cancels, Backspace removes it. Shortcuts don't fire while you type in a text box. Popup shortcuts work while the dictionary popup is open.</p>
+      <ul id="keybind-list" class="keybind-list"></ul>
+      <div class="btn-row">
+        <button type="button" id="keybind-reset" class="btn btn-ghost">Reset to defaults</button>
+      </div>
     </details>
 
     <details class="settings-group">

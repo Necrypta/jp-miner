@@ -9,6 +9,8 @@ A no-build, static web app for mining Japanese words and sentences from visual n
 - **Phrases**: expressions, idioms and proverbs from your dictionary (e.g. 過ぎたるは猶及ばざるが如し) are treated as one word. Clicking a word also offers the longest dictionary entry starting there. Select any text to look it up, and use **Save as phrase** to make it one unit from then on.
 - **Mining**: *Send to Anki* goes through AnkiConnect with a duplicate check and fills your field mapping. *Queue CSV* adds the card to an offline queue that you download as a UTF-8 CSV for AnkiDroid or AnkiMobile.
 - **Display**: font size, line height, **Theme** (System, Light or Dark) and **Japanese font** (Gothic, Mincho, rounded, UD textbook style, or any installed font by name) under **Settings → Display**. Fonts come from your device, so a style your device lacks falls back to Gothic.
+- **Highlight strength**: under **Settings → Display**, a slider from 50% to 400% makes the 1T/2T backgrounds and the 1T word's background stronger or weaker, e.g. if they're hard to see in dark mode.
+- **Keyboard shortcuts**: configurable under **Settings → Keyboard shortcuts** (see §6).
 - **Backup & sync**: export your settings, marks, known words, phrases, CSV queue and e-book positions to a file, and import it on another device, merging or replacing (see §3).
 - **Daily cap with 1T and 2T limits**: a live `1T 5/14 · 2T 2/6` badge based on `added:1`. Part of the cap is set aside for 2T sentences (two cards from one sentence); the badge greys out once you reach the cap.
 - **Triage & Backlog**: edit or delete today's cards, and find suspended cards whose sentence is now 1T so you can unsuspend them in one click.
@@ -234,6 +236,27 @@ With no local match, the app queries `https://jisho.org/api/v1/search/words`. Ji
 - **Mark known / Make unknown**: the popup shows **Mark known** on underlined (unknown) words and **Make unknown** on everything else: words in your Known Words Source decks, words you marked known, and words that are normally skipped (particles, suffixes, grammar). Mark known removes the underline everywhere; Make unknown adds one, even for a word that's in Anki. 1T highlighting updates right away. Your marks are listed under **Settings → AnkiConnect → Your known/unknown marks**, where ✕ removes one. They're stored in this browser, override your decks and are kept across Anki syncs. Mining a word you made unknown makes it known again.
 - **Words inside a phrase**: for a selection, a phrase or a longer match, the popup lists the phrase's words as chips (dashed = unknown, ✓ = known). Tap a chip to mark or unmark that word, or use **Mark all known**. **Also mark its words as known when mining** (on by default, remembered) marks them automatically when you send or queue the phrase, so mining 花びらが静か also marks 花びら and 静か known.
 - **Several definitions**: the popup lists every sense with a checkbox. The first is ticked; tick any others, or use **All senses**. The card gets the ticked senses in dictionary order, numbered.
+
+### Keyboard shortcuts
+
+Every shortcut can be changed under **Settings → Keyboard shortcuts**. Click the key next to an action and press the new one, with Ctrl, Alt, Shift or ⌘ if you like. Esc cancels, and Backspace (or ✕) leaves the action without a key. A key can only do one thing, so giving it to a new action takes it away from the old one; a message says which. **Reset to defaults** restores the list below. Shortcuts never fire while you type in a text box, and they're saved with your settings (and in Backup & sync).
+
+| Action | Default | When |
+| --- | --- | --- |
+| Send to Anki | S | popup open |
+| Queue CSV | Q | popup open |
+| Mark known / Make unknown | K | popup open |
+| This is a name / Not a name | N | popup open |
+| Edit the sentence | E | popup open |
+| Tick all senses | A | popup open |
+| Next / previous dictionary entry | ] / [ | popup open, several entries |
+| Close popup | none (Esc always works) | popup open |
+| Full screen on / off | F | E-books, with a book open |
+| Next / previous page | none (the arrow keys etc. always work) | E-books, with a book open |
+| Go to VN Reader / E-books / Triage | Alt+1 / Alt+2 / Alt+3 | anywhere |
+| Open / close settings | , | anywhere |
+
+A key that doesn't apply right now (e.g. S with no popup open) does nothing and reaches the page as usual. The Send and Queue buttons show their key in their tooltip.
 
 ## 7. Texthooker (VN mode)
 

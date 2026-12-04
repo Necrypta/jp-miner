@@ -3,6 +3,7 @@
 // 1T/2T highlighting and full-sentence extraction across text items. EPUBs are
 // handled by epub-reader.js; this module owns the shared toolbar.
 
+import { onShortcut } from './keys.js';
 import { loadTokenizer, isTokenizerReady, analyzeText, createTokenElement, renderAnnotated, prepareTexts, clauseAt } from './tokenizer.js';
 import { attachLookup, hidePopup, isPopupOpen } from './dictionary.js';
 import { applyActualText, cleanTextItems } from './pdf-text.js';
@@ -569,6 +570,20 @@ function initFocusMode() {
     setFocusMode(false);
   }, true);
   app.on('mode-changed', (mode) => { if (mode !== 'pdf') setFocusMode(false); });
+  // Shortcuts that only apply in the E-books tab with a book open.
+  const inBooks = () => app.settings.mode === 'pdf' && (!!state.doc || isEpubOpen());
+  const press = (btn) => {
+    if (!inBooks() || !btn || btn.disabled) return false;
+    btn.click();
+    return true;
+  };
+  onShortcut('focus', () => {
+    if (!inBooks()) return false;
+    setFocusMode(!isFocusMode());
+    return true;
+  });
+  onShortcut('nextPage', () => press(ui.next));
+  onShortcut('prevPage', () => press(ui.prev));
 }
 
 /* ------------------------------------------------------------------------ */
